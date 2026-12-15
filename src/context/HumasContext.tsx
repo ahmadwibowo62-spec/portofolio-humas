@@ -1,0 +1,1130 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  User,
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+} from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  OperationType,
+  PRIMARY_ADMIN_EMAIL,
+  auth,
+  db,
+  getSecondaryAuth,
+  googleProvider,
+  handleFirestoreError,
+  testFirestoreConnection,
+} from '../firebase';
+import {
+  ActivityGallery,
+  AdminCredential,
+  InquiryStatus,
+  MouPartner,
+  PartnershipInquiry,
+  PublicationProof,
+  RoleInvite,
+  RoleRequest,
+  StaffAccount,
+  StaffRole,
+} from '../types/humas';
+import {
+  INITIAL_ACTIVITY_GALLERY,
+  INITIAL_INQUIRIES,
+  INITIAL_MOU_PARTNERS,
+  INITIAL_PUBLICATION_PROOFS,
+} from '../data/seedData';
+import { deleteDriveFile } from '../utils/driveUploader';
+
+interface HumasContextValue {
+  // Theme
+  isDark: boolean;
+  toggleDark: () => void;
+
+  // Auth & RBAC
+  user: User | null;
+  authReady: boolean;
+  staffRole: StaffRole | null;
+  isAdmin: boolean; // True only for role === 'admin'
+  isAuthorizedStaff: boolean; // True for active 'admin' or 'humas'
+  isAccountDisabled: boolean;
+  needsVerification: boolean;
+  myRoleRequest: RoleRequest | null;
+  loginWithEmail: (email: string, password: string) => Promise<void>;
+  registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
+  loginWithGoogle: () => Promise<void>;
+  resendVerification: () => Promise<void>;
+  refreshUserStatus: () => Promise<void>;
+  requestPasswordReset: (email: string) => Promise<void>;
+  logout: () => Promise<void>;
+  submitRoleRequest: (name: string, requestedNote: string) => Promise<void>;
+
+  // Public & Staff Data
+  mouList: MouPartner[];
+  galleryList: ActivityGallery[];
+  publicationList: PublicationProof[];
+  inquiryList: PartnershipInquiry[];
+  usingFallbackMou: boolean;
+  usingFallbackGallery: boolean;
+  usingFallbackPublications: boolean;
+  loadingData: boolean;
+  firestoreConnected: boolean;
+
+  // Admin Role Management Data
+  staffAccounts: StaffAccount[];
+  adminCredentials: Record<string, AdminCredential>;
+  roleInvites: RoleInvite[];
+  roleRequests: RoleRequest[];
+
+  // Content Mutations (Admin & HUMAS)
+  saveMouPartner: (
+    data: Omit<MouPartner, 'id' | 'createdAt' | 'updatedAt' | 'createdBy'>,
+    existingId?: string
+  ) => Promise<void>;
+  removeMouPartner: (partner: MouPartner) => Promise<void>;
+
+  addActivityGallery: (
+    data: Omit<ActivityGallery, 'id' | 'createdAt' | 'updatedAt' | 'createdBy'>
+  ) => Promise<void>;
+  removeActivityGallery: (item: ActivityGallery) => Promise<void>;
+
+  addPublicationProof: (
+    data: Omit<PublicationProof, 'id' | 'createdAt' | 'updatedAt' | 'createdBy'>
+  ) => Promise<void>;
+  removePublicationProof: (item: PublicationProof) => Promise<void>;
+
+  submitPartnershipInquiry: (
+    data: Omit<PartnershipInquiry, 'id' | 'status' | 'createdAt' | 'updatedAt'>
+  ) => Promise<void>;
+  updateInquiryStatus: (id: string, status: InquiryStatus) => Promise<void>;
+  removeInquiry: (id: string) => Promise<void>;
+
+  // Role & User Management Mutations (Strict Admin Only)
+  createStaffUserByAdmin: (
+    name: string,
+    email: string,
+    password: string,
+    role: StaffRole
+  ) => Promise<void>;
+  inviteStaffByEmail: (email: string, name: string, role: StaffRole) => Promise<void>;
+  assignStaffByUid: (
+    uid: string,
+    email: string,
+    name: string,
+    role: StaffRole,
+    initialPassword?: string
+  ) => Promise<void>;
+  updateStaffAccount: (
+    uid: string,
+    updates: { name: string; role: StaffRole; isActive: boolean }
+  ) => Promise<void>;
+  updateStaffCredential: (uid: string, email: string, initialPassword: string) => Promise<void>;
+  removeStaffAccount: (uid: string) => Promise<void>;
+  revokeRoleInvite: (email: string) => Promise<void>;
+  approveRoleRequest: (request: RoleRequest, role: StaffRole) => Promise<void>;
+  rejectRoleRequest: (uid: string) => Promise<void>;
+
+  seedSampleDataToFirestore: () => Promise<number>;
+}
+
+const HumasContext = createContext<HumasContextValue | null>(null);
+
+export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  // Theme
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem('humasloka_theme') === 'dark';
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isDark) {
+      root.classList.add('dark');
+      window.localStorage.setItem('humasloka_theme', 'dark');
+    } else {
+      root.classList.remove('dark');
+      window.localStorage.setItem('humasloka_theme', 'light');
+    }
+  }, [isDark]);
+
+  const toggleDark = () => setIsDark((prev) => !prev);
+
+  // Auth & RBAC state
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [staffRole, setStaffRole] = useState<StaffRole | null>(null);
+  const [isAccountDisabled, setIsAccountDisabled] = useState(false);
+  const [myRoleRequest, setMyRoleRequest] = useState<RoleRequest | null>(null);
+  const [firestoreConnected, setFirestoreConnected] = useState(true);
+
+  useEffect(() => {
+    testFirestoreConnection().then((ok) => setFirestoreConnected(ok));
+  }, []);
+
+  const resolveUserRole = useCallback(async (firebaseUser: User | null) => {
+    if (!firebaseUser || !firebaseUser.emailVerified) {
+      setStaffRole(null);
+      setIsAccountDisabled(false);
+      setMyRoleRequest(null);
+      return;
+    }
+
+    const normalizedEmail = (firebaseUser.email || '').trim().toLowerCase();
+
+    try {
+      const roleRef = doc(db, 'admins', firebaseUser.uid);
+      const roleSnap = await getDoc(roleRef);
+
+      if (roleSnap.exists()) {
+        const data = roleSnap.data() as Omit<StaffAccount, 'uid'>;
+        if (normalizedEmail === PRIMARY_ADMIN_EMAIL) {
+          setStaffRole('admin');
+          setIsAccountDisabled(false);
+        } else if (data.isActive === false) {
+          setStaffRole(null);
+          setIsAccountDisabled(true);
+        } else {
+          setStaffRole(data.role === 'admin' ? 'admin' : 'humas');
+          setIsAccountDisabled(false);
+        }
+        setMyRoleRequest(null);
+        return;
+      }
+
+      // Primary admin bootstrap if record doesn't exist yet
+      if (normalizedEmail === PRIMARY_ADMIN_EMAIL) {
+        try {
+          await setDoc(roleRef, {
+            email: normalizedEmail,
+            name: firebaseUser.displayName || 'Admin Utama Sekolah',
+            role: 'admin',
+            isActive: true,
+            assignedBy: firebaseUser.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Primary admin still authorized by email rule even before doc creation
+        }
+        setStaffRole('admin');
+        setIsAccountDisabled(false);
+        setMyRoleRequest(null);
+        return;
+      }
+
+      // Check if Admin pre-authorized this email via role_invites
+      if (normalizedEmail) {
+        try {
+          const inviteRef = doc(db, 'role_invites', normalizedEmail);
+          const inviteSnap = await getDoc(inviteRef);
+          if (inviteSnap.exists()) {
+            const invite = inviteSnap.data() as RoleInvite;
+            const batch = writeBatch(db);
+            batch.set(roleRef, {
+              email: normalizedEmail,
+              name: invite.name || firebaseUser.displayName || normalizedEmail.split('@')[0],
+              role: invite.role,
+              isActive: true,
+              assignedBy: invite.createdBy,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            batch.delete(inviteRef);
+            await batch.commit();
+            setStaffRole(invite.role);
+            setIsAccountDisabled(false);
+            setMyRoleRequest(null);
+            return;
+          }
+        } catch {
+          // No invite or not claimable
+        }
+      }
+
+      // Check existing role request if user already asked for access
+      try {
+        const reqSnap = await getDoc(doc(db, 'role_requests', firebaseUser.uid));
+        if (reqSnap.exists()) {
+          setMyRoleRequest(reqSnap.data() as RoleRequest);
+        } else {
+          setMyRoleRequest(null);
+        }
+      } catch {
+        setMyRoleRequest(null);
+      }
+
+      setStaffRole(null);
+      setIsAccountDisabled(false);
+    } catch {
+      setStaffRole(normalizedEmail === PRIMARY_ADMIN_EMAIL ? 'admin' : null);
+      setIsAccountDisabled(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      setUser(firebaseUser);
+      await resolveUserRole(firebaseUser);
+      setAuthReady(true);
+    });
+    return unsubscribe;
+  }, [resolveUserRole]);
+
+  // Live role watcher for logged-in verified staff so revocations take effect immediately
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) return;
+    const unsubRole = onSnapshot(
+      doc(db, 'admins', user.uid),
+      (snap) => {
+        const normalizedEmail = (user.email || '').trim().toLowerCase();
+        if (normalizedEmail === PRIMARY_ADMIN_EMAIL) {
+          setStaffRole('admin');
+          setIsAccountDisabled(false);
+          return;
+        }
+        if (snap.exists()) {
+          const data = snap.data() as Omit<StaffAccount, 'uid'>;
+          if (data.isActive === false) {
+            setStaffRole(null);
+            setIsAccountDisabled(true);
+          } else {
+            setStaffRole(data.role === 'admin' ? 'admin' : 'humas');
+            setIsAccountDisabled(false);
+          }
+        } else {
+          setStaffRole(null);
+        }
+      },
+      () => {
+        // Ignore read error when user has no role record yet
+      }
+    );
+    return unsubRole;
+  }, [authReady, user]);
+
+  const isAdmin = Boolean(user && user.emailVerified && staffRole === 'admin' && !isAccountDisabled);
+  const isAuthorizedStaff = Boolean(
+    user && user.emailVerified && (staffRole === 'admin' || staffRole === 'humas') && !isAccountDisabled
+  );
+  const needsVerification = Boolean(user && !user.emailVerified);
+
+  // Collections state
+  const [liveMou, setLiveMou] = useState<MouPartner[]>([]);
+  const [liveGallery, setLiveGallery] = useState<ActivityGallery[]>([]);
+  const [livePublications, setLivePublications] = useState<PublicationProof[]>([]);
+  const [liveInquiries, setLiveInquiries] = useState<PartnershipInquiry[]>([]);
+  const [staffAccounts, setStaffAccounts] = useState<StaffAccount[]>([]);
+  const [adminCredentials, setAdminCredentials] = useState<Record<string, AdminCredential>>({});
+  const [roleInvites, setRoleInvites] = useState<RoleInvite[]>([]);
+  const [roleRequests, setRoleRequests] = useState<RoleRequest[]>([]);
+  const [dismissedDemoIds, setDismissedDemoIds] = useState<Record<string, boolean>>({});
+  const [loadedFlags, setLoadedFlags] = useState({
+    mou: false,
+    gallery: false,
+    pubs: false,
+  });
+
+  // Public real-time listeners
+  useEffect(() => {
+    const qMou = query(collection(db, 'mou_partners'), orderBy('createdAt', 'desc'), limit(50));
+    const unsubMou = onSnapshot(
+      qMou,
+      (snap) => {
+        setLiveMou(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MouPartner, 'id'>) })));
+        setLoadedFlags((prev) => ({ ...prev, mou: true }));
+      },
+      () => setLoadedFlags((prev) => ({ ...prev, mou: true }))
+    );
+
+    const qGal = query(collection(db, 'activity_gallery'), orderBy('eventDate', 'desc'), limit(50));
+    const unsubGal = onSnapshot(
+      qGal,
+      (snap) => {
+        setLiveGallery(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ActivityGallery, 'id'>) }))
+        );
+        setLoadedFlags((prev) => ({ ...prev, gallery: true }));
+      },
+      () => setLoadedFlags((prev) => ({ ...prev, gallery: true }))
+    );
+
+    const qPub = query(
+      collection(db, 'publication_proofs'),
+      orderBy('publishedDate', 'desc'),
+      limit(50)
+    );
+    const unsubPub = onSnapshot(
+      qPub,
+      (snap) => {
+        setLivePublications(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PublicationProof, 'id'>) }))
+        );
+        setLoadedFlags((prev) => ({ ...prev, pubs: true }));
+      },
+      () => setLoadedFlags((prev) => ({ ...prev, pubs: true }))
+    );
+
+    return () => {
+      unsubMou();
+      unsubGal();
+      unsubPub();
+    };
+  }, []);
+
+  // Staff-only real-time listener for partnership inquiries (Admin + HUMAS)
+  useEffect(() => {
+    if (!authReady || !isAuthorizedStaff) {
+      setLiveInquiries([]);
+      return;
+    }
+
+    const qInq = query(
+      collection(db, 'partnership_inquiries'),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
+    const unsubInq = onSnapshot(
+      qInq,
+      (snap) => {
+        setLiveInquiries(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PartnershipInquiry, 'id'>) }))
+        );
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'partnership_inquiries');
+      }
+    );
+    return unsubInq;
+  }, [authReady, isAuthorizedStaff]);
+
+  // Strict Admin-only listeners for Pengaturan Role & Credentials
+  useEffect(() => {
+    if (!authReady || !isAdmin) {
+      setStaffAccounts([]);
+      setAdminCredentials({});
+      setRoleInvites([]);
+      setRoleRequests([]);
+      return;
+    }
+
+    const unsubStaff = onSnapshot(
+      query(collection(db, 'admins'), limit(50)),
+      (snap) => {
+        setStaffAccounts(
+          snap.docs.map((d) => ({ uid: d.id, ...(d.data() as Omit<StaffAccount, 'uid'>) }))
+        );
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'admins')
+    );
+
+    const unsubCreds = onSnapshot(
+      query(collection(db, 'admin_credentials'), limit(50)),
+      (snap) => {
+        const map: Record<string, AdminCredential> = {};
+        snap.docs.forEach((d) => {
+          map[d.id] = { uid: d.id, ...(d.data() as Omit<AdminCredential, 'uid'>) };
+        });
+        setAdminCredentials(map);
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'admin_credentials')
+    );
+
+    const unsubInvites = onSnapshot(
+      query(collection(db, 'role_invites'), limit(50)),
+      (snap) => {
+        setRoleInvites(snap.docs.map((d) => d.data() as RoleInvite));
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'role_invites')
+    );
+
+    const unsubRequests = onSnapshot(
+      query(collection(db, 'role_requests'), orderBy('createdAt', 'desc'), limit(50)),
+      (snap) => {
+        setRoleRequests(snap.docs.map((d) => d.data() as RoleRequest));
+      },
+      (error) => handleFirestoreError(error, OperationType.LIST, 'role_requests')
+    );
+
+    return () => {
+      unsubStaff();
+      unsubCreds();
+      unsubInvites();
+      unsubRequests();
+    };
+  }, [authReady, isAdmin]);
+
+  // Auth actions
+  const loginWithEmail = async (email: string, password: string) => {
+    const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+    await resolveUserRole(cred.user);
+  };
+
+  const registerWithEmail = async (name: string, email: string, password: string) => {
+    const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+    await updateProfile(cred.user, { displayName: name.trim() });
+    await sendEmailVerification(cred.user);
+    await resolveUserRole(cred.user);
+  };
+
+  const loginWithGoogle = async () => {
+    const cred = await signInWithPopup(auth, googleProvider);
+    await resolveUserRole(cred.user);
+  };
+
+  const resendVerification = async () => {
+    if (auth.currentUser && !auth.currentUser.emailVerified) {
+      await sendEmailVerification(auth.currentUser);
+    }
+  };
+
+  const refreshUserStatus = async () => {
+    if (!auth.currentUser) return;
+    await auth.currentUser.reload();
+    setUser(auth.currentUser);
+    await resolveUserRole(auth.currentUser);
+  };
+
+  const requestPasswordReset = async (email: string) => {
+    await sendPasswordResetEmail(auth, email.trim());
+  };
+
+  const logout = async () => {
+    await signOut(auth);
+    setStaffRole(null);
+    setIsAccountDisabled(false);
+    setMyRoleRequest(null);
+  };
+
+  const submitRoleRequest = async (name: string, requestedNote: string) => {
+    if (!auth.currentUser || !auth.currentUser.emailVerified) {
+      throw new Error('Akun harus login dan terverifikasi email terlebih dahulu.');
+    }
+    const uid = auth.currentUser.uid;
+    const email = (auth.currentUser.email || '').trim().toLowerCase();
+    const payload: RoleRequest = {
+      uid,
+      email,
+      name: name.trim().slice(0, 100),
+      requestedNote: requestedNote.trim().slice(0, 300),
+      status: 'Menunggu',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      await setDoc(doc(db, 'role_requests', uid), payload);
+      setMyRoleRequest(payload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `role_requests/${uid}`);
+    }
+  };
+
+  // Content Mutations (Authorized Admin or HUMAS)
+  const saveMouPartner = async (
+    data: Omit<MouPartner, 'id' | 'createdAt' | 'updatedAt' | 'createdBy'>,
+    existingId?: string
+  ) => {
+    if (!auth.currentUser || !isAuthorizedStaff) {
+      throw new Error('Hanya Admin atau Staf HUMAS aktif yang dapat menyimpan data MoU.');
+    }
+    const cleanPayload = {
+      partnerName: data.partnerName.trim().slice(0, 150),
+      category: data.category,
+      mouNumber: data.mouNumber.trim().slice(0, 80),
+      scope: data.scope.trim().slice(0, 600),
+      startDate: data.startDate,
+      endDate: data.endDate,
+      status: data.status,
+      logoDriveId: data.logoDriveId.slice(0, 128),
+      logoUrl: data.logoUrl.slice(0, 500),
+      pdfDriveId: data.pdfDriveId.slice(0, 128),
+      pdfPreviewUrl: data.pdfPreviewUrl.slice(0, 500),
+    };
+
+    try {
+      if (existingId && !existingId.startsWith('demo-')) {
+        await updateDoc(doc(db, 'mou_partners', existingId), {
+          ...cleanPayload,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await addDoc(collection(db, 'mou_partners'), {
+          ...cleanPayload,
+          createdBy: auth.currentUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        existingId ? OperationType.UPDATE : OperationType.CREATE,
+        'mou_partners'
+      );
+    }
+  };
+
+  const removeMouPartner = async (partner: MouPartner) => {
+    if (!isAuthorizedStaff) throw new Error('Akses ditolak.');
+    if (partner.isDemo) {
+      setDismissedDemoIds((prev) => ({ ...prev, [partner.id]: true }));
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'mou_partners', partner.id));
+      await Promise.all([
+        deleteDriveFile(partner.pdfDriveId),
+        deleteDriveFile(partner.logoDriveId),
+      ]);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `mou_partners/${partner.id}`);
+    }
+  };
+
+  const addActivityGallery = async (
+    data: Omit<ActivityGallery, 'id' | 'createdAt' | 'updatedAt' | 'createdBy'>
+  ) => {
+    if (!auth.currentUser || !isAuthorizedStaff) {
+      throw new Error('Hanya Admin atau Staf HUMAS aktif yang dapat mengunggah dokumentasi.');
+    }
+    try {
+      await addDoc(collection(db, 'activity_gallery'), {
+        title: data.title.trim().slice(0, 160),
+        category: data.category,
+        eventDate: data.eventDate,
+        location: data.location.trim().slice(0, 120),
+        description: data.description.trim().slice(0, 1000),
+        images: data.images.slice(0, 10),
+        createdBy: auth.currentUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'activity_gallery');
+    }
+  };
+
+  const removeActivityGallery = async (item: ActivityGallery) => {
+    if (!isAuthorizedStaff) throw new Error('Akses ditolak.');
+    if (item.isDemo) {
+      setDismissedDemoIds((prev) => ({ ...prev, [item.id]: true }));
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'activity_gallery', item.id));
+      await Promise.all(item.images.map((img) => deleteDriveFile(img.driveId)));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `activity_gallery/${item.id}`);
+    }
+  };
+
+  const addPublicationProof = async (
+    data: Omit<PublicationProof, 'id' | 'createdAt' | 'updatedAt' | 'createdBy'>
+  ) => {
+    if (!auth.currentUser || !isAuthorizedStaff) {
+      throw new Error('Hanya Admin atau Staf HUMAS aktif yang dapat menambah bukti publikasi.');
+    }
+    try {
+      await addDoc(collection(db, 'publication_proofs'), {
+        title: data.title.trim().slice(0, 180),
+        mediaName: data.mediaName.trim().slice(0, 100),
+        publishedDate: data.publishedDate,
+        articleUrl: data.articleUrl.trim().slice(0, 500),
+        screenshotDriveId: data.screenshotDriveId.slice(0, 128),
+        screenshotUrl: data.screenshotUrl.slice(0, 500),
+        createdBy: auth.currentUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'publication_proofs');
+    }
+  };
+
+  const removePublicationProof = async (item: PublicationProof) => {
+    if (!isAuthorizedStaff) throw new Error('Akses ditolak.');
+    if (item.isDemo) {
+      setDismissedDemoIds((prev) => ({ ...prev, [item.id]: true }));
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'publication_proofs', item.id));
+      await deleteDriveFile(item.screenshotDriveId);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `publication_proofs/${item.id}`);
+    }
+  };
+
+  const submitPartnershipInquiry = async (
+    data: Omit<PartnershipInquiry, 'id' | 'status' | 'createdAt' | 'updatedAt'>
+  ) => {
+    try {
+      await addDoc(collection(db, 'partnership_inquiries'), {
+        organizationName: data.organizationName.trim().slice(0, 150),
+        picName: data.picName.trim().slice(0, 120),
+        email: data.email.trim().slice(0, 150),
+        phone: data.phone.trim().slice(0, 30),
+        collaborationType: data.collaborationType,
+        message: data.message.trim().slice(0, 2000),
+        status: 'Baru',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'partnership_inquiries');
+    }
+  };
+
+  const updateInquiryStatus = async (id: string, status: InquiryStatus) => {
+    if (!isAuthorizedStaff) throw new Error('Akses ditolak.');
+    if (id.startsWith('demo-')) return;
+    try {
+      await updateDoc(doc(db, 'partnership_inquiries', id), {
+        status,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `partnership_inquiries/${id}`);
+    }
+  };
+
+  const removeInquiry = async (id: string) => {
+    if (!isAuthorizedStaff) throw new Error('Akses ditolak.');
+    if (id.startsWith('demo-')) {
+      setDismissedDemoIds((prev) => ({ ...prev, [id]: true }));
+      return;
+    }
+    try {
+      await deleteDoc(doc(db, 'partnership_inquiries', id));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `partnership_inquiries/${id}`);
+    }
+  };
+
+  // --- Strict Admin-Only Role & User Management Actions ---
+  const createStaffUserByAdmin = async (
+    name: string,
+    email: string,
+    password: string,
+    role: StaffRole
+  ) => {
+    if (!auth.currentUser || !isAdmin) {
+      throw new Error('Hanya Admin Sekolah yang berhak membuat akun staf.');
+    }
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanName = name.trim().slice(0, 100);
+    if (password.length < 6) {
+      throw new Error('Kata sandi minimal harus 6 karakter.');
+    }
+
+    const secondaryAuth = getSecondaryAuth();
+    let newUid = '';
+    try {
+      const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
+      newUid = cred.user.uid;
+      await updateProfile(cred.user, { displayName: cleanName });
+      await sendEmailVerification(cred.user);
+      await signOut(secondaryAuth);
+    } catch (err) {
+      await signOut(secondaryAuth).catch(() => {});
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('auth/operation-not-allowed')) {
+        throw new Error(
+          'Provider Email & Password belum diaktifkan di Firebase Console (Authentication → Sign-in method → Email/Password). Aktifkan terlebih dahulu atau gunakan menu Undang via Email Google.'
+        );
+      }
+      if (msg.includes('auth/email-already-in-use')) {
+        throw new Error(
+          'Email ini sudah terdaftar di Firebase Auth. Gunakan mode "Undang via Email Sekolah" atau "Via UID Langsung" untuk menetapkan role-nya.'
+        );
+      }
+      throw new Error(`Gagal membuat akun Firebase Auth: ${msg}`);
+    }
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'admins', newUid), {
+        email: cleanEmail,
+        name: cleanName,
+        role,
+        isActive: true,
+        assignedBy: auth.currentUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'admin_credentials', newUid), {
+        email: cleanEmail,
+        initialPassword: password.slice(0, 128),
+        updatedBy: auth.currentUser.uid,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `admins/${newUid}`);
+    }
+  };
+
+  const inviteStaffByEmail = async (email: string, name: string, role: StaffRole) => {
+    if (!auth.currentUser || !isAdmin) {
+      throw new Error('Hanya Admin Sekolah yang berhak mengatur role.');
+    }
+    const cleanEmail = email.trim().toLowerCase();
+    try {
+      await setDoc(doc(db, 'role_invites', cleanEmail), {
+        email: cleanEmail,
+        name: name.trim().slice(0, 100),
+        role,
+        createdBy: auth.currentUser.uid,
+        createdAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `role_invites/${cleanEmail}`);
+    }
+  };
+
+  const assignStaffByUid = async (
+    uid: string,
+    email: string,
+    name: string,
+    role: StaffRole,
+    initialPassword?: string
+  ) => {
+    if (!auth.currentUser || !isAdmin) {
+      throw new Error('Hanya Admin Sekolah yang berhak menetapkan role.');
+    }
+    const cleanUid = uid.trim();
+    const cleanEmail = email.trim().toLowerCase();
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'admins', cleanUid), {
+        email: cleanEmail,
+        name: name.trim().slice(0, 100),
+        role,
+        isActive: true,
+        assignedBy: auth.currentUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      if (initialPassword && initialPassword.trim().length >= 6) {
+        batch.set(doc(db, 'admin_credentials', cleanUid), {
+          email: cleanEmail,
+          initialPassword: initialPassword.trim().slice(0, 128),
+          updatedBy: auth.currentUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `admins/${cleanUid}`);
+    }
+  };
+
+  const updateStaffAccount = async (
+    uid: string,
+    updates: { name: string; role: StaffRole; isActive: boolean }
+  ) => {
+    if (!auth.currentUser || !isAdmin) {
+      throw new Error('Hanya Admin Sekolah yang berhak mengubah role.');
+    }
+    try {
+      await updateDoc(doc(db, 'admins', uid), {
+        name: updates.name.trim().slice(0, 100),
+        role: updates.role,
+        isActive: updates.isActive,
+        assignedBy: auth.currentUser.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `admins/${uid}`);
+    }
+  };
+
+  const updateStaffCredential = async (
+    uid: string,
+    email: string,
+    initialPassword: string
+  ) => {
+    if (!auth.currentUser || !isAdmin) {
+      throw new Error('Hanya Admin Sekolah yang berhak menyimpan catatan sandi.');
+    }
+    if (initialPassword.trim().length < 6) {
+      throw new Error('Sandi minimal 6 karakter.');
+    }
+    try {
+      await setDoc(doc(db, 'admin_credentials', uid), {
+        email: email.trim().toLowerCase(),
+        initialPassword: initialPassword.trim().slice(0, 128),
+        updatedBy: auth.currentUser.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `admin_credentials/${uid}`);
+    }
+  };
+
+  const removeStaffAccount = async (uid: string) => {
+    if (!auth.currentUser || !isAdmin) {
+      throw new Error('Hanya Admin Sekolah yang berhak mencabut akses.');
+    }
+    if (uid === auth.currentUser.uid) {
+      throw new Error('Anda tidak dapat menghapus akun Anda sendiri.');
+    }
+    try {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'admins', uid));
+      batch.delete(doc(db, 'admin_credentials', uid));
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `admins/${uid}`);
+    }
+  };
+
+  const revokeRoleInvite = async (email: string) => {
+    if (!isAdmin) throw new Error('Akses ditolak.');
+    const cleanEmail = email.trim().toLowerCase();
+    try {
+      await deleteDoc(doc(db, 'role_invites', cleanEmail));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `role_invites/${cleanEmail}`);
+    }
+  };
+
+  const approveRoleRequest = async (req: RoleRequest, role: StaffRole) => {
+    if (!auth.currentUser || !isAdmin) {
+      throw new Error('Hanya Admin Sekolah yang dapat menyetujui akses.');
+    }
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'admins', req.uid), {
+        email: req.email.trim().toLowerCase(),
+        name: req.name.trim().slice(0, 100),
+        role,
+        isActive: true,
+        assignedBy: auth.currentUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'role_requests', req.uid), {
+        status: 'Disetujui',
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `approve_role/${req.uid}`);
+    }
+  };
+
+  const rejectRoleRequest = async (uid: string) => {
+    if (!isAdmin) throw new Error('Akses ditolak.');
+    try {
+      await updateDoc(doc(db, 'role_requests', uid), {
+        status: 'Ditolak',
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `role_requests/${uid}`);
+    }
+  };
+
+  const seedSampleDataToFirestore = async (): Promise<number> => {
+    if (!auth.currentUser || !isAuthorizedStaff) {
+      throw new Error('Silakan login sebagai Admin atau Staf HUMAS aktif terlebih dahulu.');
+    }
+    const uid = auth.currentUser.uid;
+    const batch = writeBatch(db);
+    let count = 0;
+
+    if (liveMou.length === 0) {
+      for (const item of INITIAL_MOU_PARTNERS) {
+        const ref = doc(collection(db, 'mou_partners'));
+        batch.set(ref, {
+          partnerName: item.partnerName,
+          category: item.category,
+          mouNumber: item.mouNumber,
+          scope: item.scope,
+          startDate: item.startDate,
+          endDate: item.endDate,
+          status: item.status,
+          logoDriveId: item.logoDriveId,
+          logoUrl: item.logoUrl,
+          pdfDriveId: item.pdfDriveId,
+          pdfPreviewUrl: item.pdfPreviewUrl,
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        count++;
+      }
+    }
+
+    if (liveGallery.length === 0) {
+      for (const gal of INITIAL_ACTIVITY_GALLERY.slice(0, 3)) {
+        const ref = doc(collection(db, 'activity_gallery'));
+        batch.set(ref, {
+          title: gal.title,
+          category: gal.category,
+          eventDate: gal.eventDate,
+          location: gal.location,
+          description: gal.description,
+          images: gal.images.map((img) => ({
+            driveId: img.driveId,
+            url: img.url.startsWith('/') ? `${window.location.origin}${img.url}` : img.url,
+          })),
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        count++;
+      }
+    }
+
+    if (livePublications.length === 0) {
+      for (const pub of INITIAL_PUBLICATION_PROOFS.slice(0, 2)) {
+        const ref = doc(collection(db, 'publication_proofs'));
+        batch.set(ref, {
+          title: pub.title,
+          mediaName: pub.mediaName,
+          publishedDate: pub.publishedDate,
+          articleUrl: pub.articleUrl,
+          screenshotDriveId: pub.screenshotDriveId,
+          screenshotUrl: pub.screenshotUrl.startsWith('/')
+            ? `${window.location.origin}${pub.screenshotUrl}`
+            : pub.screenshotUrl,
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        count++;
+      }
+    }
+
+    if (count > 0) {
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, 'batch_seed');
+      }
+    }
+    return count;
+  };
+
+  const usingFallbackMou = loadedFlags.mou && liveMou.length === 0;
+  const usingFallbackGallery = loadedFlags.gallery && liveGallery.length === 0;
+  const usingFallbackPublications = loadedFlags.pubs && livePublications.length === 0;
+
+  const mouList = useMemo(
+    () =>
+      liveMou.length > 0
+        ? liveMou
+        : INITIAL_MOU_PARTNERS.filter((item) => !dismissedDemoIds[item.id]),
+    [liveMou, dismissedDemoIds]
+  );
+  const galleryList = useMemo(
+    () =>
+      liveGallery.length > 0
+        ? liveGallery
+        : INITIAL_ACTIVITY_GALLERY.filter((item) => !dismissedDemoIds[item.id]),
+    [liveGallery, dismissedDemoIds]
+  );
+  const publicationList = useMemo(
+    () =>
+      livePublications.length > 0
+        ? livePublications
+        : INITIAL_PUBLICATION_PROOFS.filter((item) => !dismissedDemoIds[item.id]),
+    [livePublications, dismissedDemoIds]
+  );
+  const inquiryList = useMemo(
+    () =>
+      liveInquiries.length > 0
+        ? liveInquiries
+        : INITIAL_INQUIRIES.filter((item) => !dismissedDemoIds[item.id]),
+    [liveInquiries, dismissedDemoIds]
+  );
+
+  const loadingData = !loadedFlags.mou || !loadedFlags.gallery || !loadedFlags.pubs;
+
+  return (
+    <HumasContext.Provider
+      value={{
+        isDark,
+        toggleDark,
+        user,
+        authReady,
+        staffRole,
+        isAdmin,
+        isAuthorizedStaff,
+        isAccountDisabled,
+        needsVerification,
+        myRoleRequest,
+        loginWithEmail,
+        registerWithEmail,
+        loginWithGoogle,
+        resendVerification,
+        refreshUserStatus,
+        requestPasswordReset,
+        logout,
+        submitRoleRequest,
+        mouList,
+        galleryList,
+        publicationList,
+        inquiryList,
+        usingFallbackMou,
+        usingFallbackGallery,
+        usingFallbackPublications,
+        loadingData,
+        firestoreConnected,
+        staffAccounts,
+        adminCredentials,
+        roleInvites,
+        roleRequests,
+        saveMouPartner,
+        removeMouPartner,
+        addActivityGallery,
+        removeActivityGallery,
+        addPublicationProof,
+        removePublicationProof,
+        submitPartnershipInquiry,
+        updateInquiryStatus,
+        removeInquiry,
+        createStaffUserByAdmin,
+        inviteStaffByEmail,
+        assignStaffByUid,
+        updateStaffAccount,
+        updateStaffCredential,
+        removeStaffAccount,
+        revokeRoleInvite,
+        approveRoleRequest,
+        rejectRoleRequest,
+        seedSampleDataToFirestore,
+      }}
+    >
+      {children}
+    </HumasContext.Provider>
+  );
+};
+
+export function useHumas(): HumasContextValue {
+  const ctx = useContext(HumasContext);
+  if (!ctx) {
+    throw new Error('useHumas harus dipanggil di dalam HumasProvider.');
+  }
+  return ctx;
+}

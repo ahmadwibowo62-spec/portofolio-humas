@@ -1,0 +1,6 @@
+{
+  "name": "HumasLoka — Portal Portofolio & Transparansi Kemitraan Sekolah",
+  "description": "Portal portofolio kemitraan, repositori dokumen MoU, galeri kegiatan, dan bukti publikasi transparan divisi HUMAS sekolah berbasis Firebase dan Google Drive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
