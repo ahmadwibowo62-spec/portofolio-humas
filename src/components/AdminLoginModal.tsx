@@ -79,6 +79,10 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   // Brute-force cooldown state
   const [lockSeconds, setLockSeconds] = useState(0);
 
+  // Live check whether current hostname is in Firebase Auth authorizedDomains
+  const [domainAllowed, setDomainAllowed] = useState<boolean | null>(null);
+  const [suggestedPreviewHost, setSuggestedPreviewHost] = useState<string>('');
+
   useEffect(() => {
     if (!isOpen) return;
     const syncLock = () => {
@@ -90,6 +94,35 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     const timer = window.setInterval(syncLock, 1000);
     return () => window.clearInterval(timer);
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || user || !activeFirebaseConfig.apiKey) return;
+    let cancelled = false;
+    const host = window.location.hostname;
+    fetch(`https://identitytoolkit.googleapis.com/v1/projects?key=${activeFirebaseConfig.apiKey}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { authorizedDomains?: string[] } | null) => {
+        if (cancelled || !data?.authorizedDomains) return;
+        const list = data.authorizedDomains;
+        const allowed = list.some(
+          (d) => host === d || host.endsWith(`.${d}`)
+        );
+        setDomainAllowed(allowed);
+        if (!allowed) {
+          const previewCandidate =
+            list.find((d) => d.startsWith('ais-dev-') && d.endsWith('.run.app')) ||
+            list.find((d) => d.startsWith('ais-pre-') && d.endsWith('.run.app')) ||
+            '';
+          setSuggestedPreviewHost(previewCandidate);
+        }
+      })
+      .catch(() => {
+        // Ignore network check error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, user]);
 
   useEffect(() => {
     if (user?.displayName && !reqName) {
@@ -406,7 +439,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
               <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-300 space-y-3">
                 <p className="font-semibold">Langkah Berikutnya: Verifikasi Email Anda</p>
                 <p className="leading-relaxed">
-                  Kami telah mengirim tautan konfirmasi ke email Anda. Klik tautan tersebut agar sistem dapat memeriksa role Admin/HUMAS Anda.
+                  Klik tautan konfirmasi yang dikirim ke email Anda, atau jika Anda memakai akun Google sekolah, keluar lalu klik <strong>Masuk Cepat dengan Google Sekolah</strong> agar terverifikasi otomatis.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -541,16 +574,33 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
               </div>
             )}
 
-            <div className="flex items-center justify-between gap-3 pt-2">
-              <button
-                type="button"
-                disabled={loggingOut}
-                onClick={handleLogout}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-rose-200 dark:border-rose-900/60 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer disabled:opacity-60"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>{loggingOut ? 'Sedang Keluar...' : 'Keluar Akun'}</span>
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={loggingOut || loading}
+                  onClick={handleLogout}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-rose-200 dark:border-rose-900/60 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer disabled:opacity-60"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{loggingOut ? 'Sedang Keluar...' : 'Keluar Akun'}</span>
+                </button>
+
+                {!isAuthorizedStaff && (
+                  <button
+                    type="button"
+                    disabled={loggingOut || loading}
+                    onClick={async () => {
+                      await handleLogout();
+                      await handleGoogleLogin();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0F172A] dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#0284C7]" />
+                    <span>Ganti Akun Google</span>
+                  </button>
+                )}
+              </div>
 
               {isAuthorizedStaff && (
                 <button
@@ -570,6 +620,53 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
           <div className="space-y-5">
             {authMode === 'login' && (
               <>
+                {domainAllowed === false && currentHostname && (
+                  <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+                    <p className="font-semibold">
+                      Domain &ldquo;{currentHostname}&rdquo; belum ada di Authorized Domains Firebase
+                    </p>
+                    <p className="text-[11px] leading-relaxed">
+                      Login popup Google akan ditolak pada domain ini sampai ditambahkan di Firebase Console, atau masuk lewat Email &amp; Kata Sandi di bawah.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={copyHostname}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-[11px] font-semibold cursor-pointer"
+                      >
+                        {copiedDomain ? (
+                          <Check className="w-3 h-3 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedDomain ? 'Domain Disalin' : 'Salin Domain'}</span>
+                      </button>
+                      {activeFirebaseConfig.projectId && (
+                        <a
+                          href={`https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/settings`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-700 text-white text-[11px] font-semibold hover:bg-amber-800"
+                        >
+                          <span>Tambahkan di Firebase</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                      {suggestedPreviewHost && suggestedPreviewHost !== currentHostname && (
+                        <a
+                          href={`https://${suggestedPreviewHost}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold hover:bg-[#0369A1]"
+                        >
+                          <span>Buka URL Resmi</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {/* 1-Click Google Login (Recommended & Fastest) */}
                 <div className="space-y-2">
                   <button

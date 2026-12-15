@@ -188,7 +188,13 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return false;
     }
 
-    const normalizedEmail = (firebaseUser.email || '').trim().toLowerCase();
+    const normalizedEmail = (
+      firebaseUser.email ||
+      firebaseUser.providerData?.find((p) => Boolean(p?.email))?.email ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
 
     try {
       const roleRef = doc(db, 'admins', firebaseUser.uid);
