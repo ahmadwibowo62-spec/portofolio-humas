@@ -23,10 +23,11 @@ export const activeFirebaseConfig = hasEnvOverride
     }
   : firebaseAppletConfig;
 
-const app = getApps().length > 0 ? getApps()[0] : initializeApp(activeFirebaseConfig);
+const defaultApp =
+  getApps().find((a) => a.name === '[DEFAULT]') ?? initializeApp(activeFirebaseConfig);
 
-export const db = getFirestore(app, activeFirebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+export const db = getFirestore(defaultApp, activeFirebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(defaultApp);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 

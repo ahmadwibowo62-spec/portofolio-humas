@@ -2,7 +2,10 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -16,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useHumas } from '../context/HumasContext';
+import { activeFirebaseConfig } from '../firebase';
 
 interface AdminLoginModalProps {
   isOpen: boolean;
@@ -64,6 +68,8 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [errorKind, setErrorKind] = useState<'none' | 'unauthorized-domain' | 'email-disabled'>('none');
+  const [copiedDomain, setCopiedDomain] = useState(false);
   const [infoMsg, setInfoMsg] = useState('');
 
   // Access request form for signed-in verified users without assigned role
@@ -118,17 +124,37 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     setLockSeconds(0);
   };
 
+  const currentHostname =
+    typeof window !== 'undefined' ? window.location.hostname : '';
+
+  const copyHostname = async () => {
+    if (!currentHostname) return;
+    await navigator.clipboard.writeText(currentHostname);
+    setCopiedDomain(true);
+    setTimeout(() => setCopiedDomain(false), 2000);
+  };
+
   const mapAuthError = (err: unknown): string => {
     const msg = err instanceof Error ? err.message : String(err);
+    setErrorKind('none');
+
+    if (msg.includes('auth/unauthorized-domain')) {
+      setErrorKind('unauthorized-domain');
+      return `Domain "${currentHostname || 'saat ini'}" belum terdaftar di daftar Authorized Domains Firebase Auth untuk login popup Google.`;
+    }
     if (msg.includes('auth/operation-not-allowed')) {
-      return 'Login dengan Email & Kata Sandi belum diaktifkan di server Firebase sekolah. Silakan klik tombol "Masuk Cepat dengan Google Sekolah" di atas atau hubungi Admin.';
+      setErrorKind('email-disabled');
+      return 'Login dengan Email & Kata Sandi belum diaktifkan di Firebase Console sekolah. Aktifkan provider Email/Password atau gunakan Masuk Cepat dengan Google Sekolah.';
+    }
+    if (msg.includes('auth/popup-blocked')) {
+      return 'Jendela login Google diblokir oleh browser. Izinkan pop-up pada bilah alamat browser atau masuk dengan Email & Kata Sandi.';
     }
     if (
       msg.includes('auth/invalid-credential') ||
       msg.includes('auth/wrong-password') ||
       msg.includes('auth/invalid-email')
     ) {
-      return 'Email atau kata sandi belum cocok. Periksa kembali penulisan atau gunakan "Lupa sandi?".';
+      return 'Email atau kata sandi belum cocok. Periksa kembali penulisan atau gunakan "Lupa kata sandi?".';
     }
     if (msg.includes('auth/user-not-found')) {
       return 'Email tersebut belum terdaftar. Silakan buat akun staf terlebih dahulu atau masuk dengan Google.';
@@ -151,6 +177,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   const switchMode = (mode: 'login' | 'register' | 'reset') => {
     setAuthMode(mode);
     setErrorMsg('');
+    setErrorKind('none');
     setInfoMsg('');
   };
 
@@ -158,12 +185,17 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
     e.preventDefault();
     if (lockSeconds > 0) return;
     setErrorMsg('');
+    setErrorKind('none');
     setInfoMsg('');
     setLoading(true);
     try {
       persistRememberedEmail(email);
-      await loginWithEmail(email, password);
+      const authorized = await loginWithEmail(email, password);
       resetFailedAttempts();
+      if (authorized) {
+        onSuccess();
+        onClose();
+      }
     } catch (err) {
       recordFailedAttempt();
       setErrorMsg(mapAuthError(err));
@@ -175,6 +207,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+    setErrorKind('none');
     setInfoMsg('');
     if (password.length < 6) {
       setErrorMsg('Kata sandi minimal harus 6 karakter.');
@@ -197,6 +230,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+    setErrorKind('none');
     setInfoMsg('');
     setLoading(true);
     try {
@@ -213,11 +247,16 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
   const handleGoogleLogin = async () => {
     setErrorMsg('');
+    setErrorKind('none');
     setInfoMsg('');
     setLoading(true);
     try {
-      await loginWithGoogle();
+      const authorized = await loginWithGoogle();
       resetFailedAttempts();
+      if (authorized) {
+        onSuccess();
+        onClose();
+      }
     } catch (err) {
       setErrorMsg(mapAuthError(err));
     } finally {
@@ -779,9 +818,75 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             )}
 
             {errorMsg && (
-              <div className="flex items-start gap-2 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{errorMsg}</span>
+              <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300 leading-relaxed space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{errorMsg}</span>
+                </div>
+
+                {errorKind === 'unauthorized-domain' && (
+                  <div className="pt-2 border-t border-rose-200/80 dark:border-rose-900/60 space-y-2 text-[11px] text-rose-800 dark:text-rose-200">
+                    <p className="font-semibold">Cara Mengatasi (1 Menit):</p>
+                    <ol className="list-decimal list-inside space-y-1">
+                      <li>
+                        Salin domain ini:{' '}
+                        <code className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-900 font-mono select-all">
+                          {currentHostname}
+                        </code>
+                      </li>
+                      <li>
+                        Buka Firebase Console → <strong>Authentication</strong> →{' '}
+                        <strong>Settings</strong> → <strong>Authorized domains</strong> →{' '}
+                        <strong>Add domain</strong>.
+                      </li>
+                      <li>
+                        Atau masuk langsung menggunakan formulir{' '}
+                        <strong>Email &amp; Kata Sandi</strong> di atas (aktif di semua domain).
+                      </li>
+                    </ol>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {currentHostname && (
+                        <button
+                          type="button"
+                          onClick={copyHostname}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 font-semibold hover:bg-rose-100/60 cursor-pointer"
+                        >
+                          {copiedDomain ? (
+                            <Check className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span>{copiedDomain ? 'Domain Disalin' : 'Salin Domain'}</span>
+                        </button>
+                      )}
+                      {activeFirebaseConfig.projectId && (
+                        <a
+                          href={`https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/settings`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-700 text-white font-semibold hover:bg-rose-800"
+                        >
+                          <span>Buka Authorized Domains</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {errorKind === 'email-disabled' && activeFirebaseConfig.projectId && (
+                  <div className="pt-2 border-t border-rose-200/80 dark:border-rose-900/60">
+                    <a
+                      href={`https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/providers`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-700 text-white text-[11px] font-semibold hover:bg-rose-800"
+                    >
+                      <span>Aktifkan Email/Password di Firebase Console</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                )}
               </div>
             )}
 

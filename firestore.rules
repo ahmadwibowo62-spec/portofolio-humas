@@ -34,7 +34,7 @@ service cloud.firestore {
     }
 
     function isPrimaryAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'ahmadwibowo62@guru.sma.belajar.id';
+      return isVerifiedUser() && request.auth.token.email.lower() == 'ahmadwibowo62@guru.sma.belajar.id';
     }
 
     function hasRoleDoc() {
@@ -47,7 +47,7 @@ service cloud.firestore {
 
     function isSuperAdmin() {
       return isPrimaryAdmin() || (
-        isVerifiedUser() &&
+        isSignedIn() &&
         hasRoleDoc() &&
         getRoleDoc().isActive == true &&
         getRoleDoc().role == 'admin'
@@ -56,7 +56,7 @@ service cloud.firestore {
 
     function isAuthorizedStaff() {
       return isPrimaryAdmin() || (
-        isVerifiedUser() &&
+        isSignedIn() &&
         hasRoleDoc() &&
         getRoleDoc().isActive == true &&
         getRoleDoc().role in ['admin', 'humas']
@@ -320,7 +320,7 @@ service cloud.firestore {
 
     // 5. Role Assignments Directory (Managed Strictly by Admin Sekolah)
     match /admins/{adminUid} {
-      allow get: if isValidId(adminUid) && ((isVerifiedUser() && request.auth.uid == adminUid) || isSuperAdmin());
+      allow get: if isValidId(adminUid) && ((isSignedIn() && request.auth.uid == adminUid) || isSuperAdmin());
       allow list: if isSuperAdmin();
       allow create: if isValidId(adminUid) &&
         isValidAdminUser(incoming()) &&
@@ -331,11 +331,11 @@ service cloud.firestore {
           (
             isVerifiedUser() &&
             request.auth.uid == adminUid &&
-            incoming().email == request.auth.token.email &&
+            incoming().email == request.auth.token.email.lower() &&
             incoming().isActive == true &&
-            exists(/databases/$(database)/documents/role_invites/$(request.auth.token.email)) &&
-            incoming().role == get(/databases/$(database)/documents/role_invites/$(request.auth.token.email)).data.role &&
-            incoming().assignedBy == get(/databases/$(database)/documents/role_invites/$(request.auth.token.email)).data.createdBy
+            exists(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())) &&
+            incoming().role == get(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())).data.role &&
+            incoming().assignedBy == get(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())).data.createdBy
           )
         );
       allow update: if isSuperAdmin() &&
@@ -374,7 +374,7 @@ service cloud.firestore {
     // 6. Role Invites by Verified Email (Created & Managed Strictly by Admin Sekolah)
     match /role_invites/{inviteEmail} {
       allow get: if isValidEmailDocId(inviteEmail) && (
-        (isVerifiedUser() && request.auth.token.email == inviteEmail) ||
+        (isVerifiedUser() && request.auth.token.email.lower() == inviteEmail) ||
         isSuperAdmin()
       );
       allow list: if isSuperAdmin();
@@ -393,7 +393,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role']);
       allow delete: if isValidEmailDocId(inviteEmail) && (
         isSuperAdmin() ||
-        (isVerifiedUser() && request.auth.token.email == inviteEmail)
+        (isVerifiedUser() && request.auth.token.email.lower() == inviteEmail)
       );
     }
 
@@ -409,7 +409,7 @@ service cloud.firestore {
         request.auth.uid == requestUid &&
         isValidRoleRequest(incoming()) &&
         incoming().uid == request.auth.uid &&
-        incoming().email == request.auth.token.email &&
+        incoming().email == request.auth.token.email.lower() &&
         incoming().status == 'Menunggu' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;

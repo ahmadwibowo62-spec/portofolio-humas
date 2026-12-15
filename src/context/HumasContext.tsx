@@ -69,9 +69,9 @@ interface HumasContextValue {
   isAccountDisabled: boolean;
   needsVerification: boolean;
   myRoleRequest: RoleRequest | null;
-  loginWithEmail: (email: string, password: string) => Promise<void>;
+  loginWithEmail: (email: string, password: string) => Promise<boolean>;
   registerWithEmail: (name: string, email: string, password: string) => Promise<void>;
-  loginWithGoogle: () => Promise<void>;
+  loginWithGoogle: () => Promise<boolean>;
   resendVerification: () => Promise<void>;
   refreshUserStatus: () => Promise<void>;
   requestPasswordReset: (email: string) => Promise<void>;
@@ -180,12 +180,12 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     testFirestoreConnection().then((ok) => setFirestoreConnected(ok));
   }, []);
 
-  const resolveUserRole = useCallback(async (firebaseUser: User | null) => {
-    if (!firebaseUser || !firebaseUser.emailVerified) {
+  const resolveUserRole = useCallback(async (firebaseUser: User | null): Promise<boolean> => {
+    if (!firebaseUser) {
       setStaffRole(null);
       setIsAccountDisabled(false);
       setMyRoleRequest(null);
-      return;
+      return false;
     }
 
     const normalizedEmail = (firebaseUser.email || '').trim().toLowerCase();
@@ -196,21 +196,33 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       if (roleSnap.exists()) {
         const data = roleSnap.data() as Omit<StaffAccount, 'uid'>;
-        if (normalizedEmail === PRIMARY_ADMIN_EMAIL) {
+        if (normalizedEmail === PRIMARY_ADMIN_EMAIL && firebaseUser.emailVerified) {
           setStaffRole('admin');
           setIsAccountDisabled(false);
-        } else if (data.isActive === false) {
+          setMyRoleRequest(null);
+          return true;
+        }
+        if (data.isActive === false) {
           setStaffRole(null);
           setIsAccountDisabled(true);
-        } else {
-          setStaffRole(data.role === 'admin' ? 'admin' : 'humas');
-          setIsAccountDisabled(false);
+          setMyRoleRequest(null);
+          return false;
         }
+        const resolvedRole: StaffRole = data.role === 'admin' ? 'admin' : 'humas';
+        setStaffRole(resolvedRole);
+        setIsAccountDisabled(false);
         setMyRoleRequest(null);
-        return;
+        return true;
       }
 
-      // Primary admin bootstrap if record doesn't exist yet
+      if (!firebaseUser.emailVerified) {
+        setStaffRole(null);
+        setIsAccountDisabled(false);
+        setMyRoleRequest(null);
+        return false;
+      }
+
+      // Primary admin bootstrap if record doesn't exist yet (verified email required)
       if (normalizedEmail === PRIMARY_ADMIN_EMAIL) {
         try {
           await setDoc(roleRef, {
@@ -228,7 +240,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setStaffRole('admin');
         setIsAccountDisabled(false);
         setMyRoleRequest(null);
-        return;
+        return true;
       }
 
       // Check if Admin pre-authorized this email via role_invites
@@ -253,7 +265,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             setStaffRole(invite.role);
             setIsAccountDisabled(false);
             setMyRoleRequest(null);
-            return;
+            return true;
           }
         } catch {
           // No invite or not claimable
@@ -274,9 +286,13 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       setStaffRole(null);
       setIsAccountDisabled(false);
+      return false;
     } catch {
-      setStaffRole(normalizedEmail === PRIMARY_ADMIN_EMAIL ? 'admin' : null);
+      const fallbackAdmin =
+        normalizedEmail === PRIMARY_ADMIN_EMAIL && firebaseUser.emailVerified;
+      setStaffRole(fallbackAdmin ? 'admin' : null);
       setIsAccountDisabled(false);
+      return fallbackAdmin;
     }
   }, []);
 
@@ -289,14 +305,14 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return unsubscribe;
   }, [resolveUserRole]);
 
-  // Live role watcher for logged-in verified staff so revocations take effect immediately
+  // Live role watcher for logged-in staff so role edits or revocations take effect immediately
   useEffect(() => {
-    if (!authReady || !user || !user.emailVerified) return;
+    if (!authReady || !user) return;
     const unsubRole = onSnapshot(
       doc(db, 'admins', user.uid),
       (snap) => {
         const normalizedEmail = (user.email || '').trim().toLowerCase();
-        if (normalizedEmail === PRIMARY_ADMIN_EMAIL) {
+        if (normalizedEmail === PRIMARY_ADMIN_EMAIL && user.emailVerified) {
           setStaffRole('admin');
           setIsAccountDisabled(false);
           return;
@@ -312,6 +328,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
         } else {
           setStaffRole(null);
+          setIsAccountDisabled(false);
         }
       },
       () => {
@@ -321,11 +338,13 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return unsubRole;
   }, [authReady, user]);
 
-  const isAdmin = Boolean(user && user.emailVerified && staffRole === 'admin' && !isAccountDisabled);
+  const isAdmin = Boolean(user && staffRole === 'admin' && !isAccountDisabled);
   const isAuthorizedStaff = Boolean(
-    user && user.emailVerified && (staffRole === 'admin' || staffRole === 'humas') && !isAccountDisabled
+    user && (staffRole === 'admin' || staffRole === 'humas') && !isAccountDisabled
   );
-  const needsVerification = Boolean(user && !user.emailVerified);
+  const needsVerification = Boolean(
+    user && !user.emailVerified && !isAuthorizedStaff && !isAccountDisabled
+  );
 
   // Collections state
   const [liveMou, setLiveMou] = useState<MouPartner[]>([]);
@@ -473,21 +492,21 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [authReady, isAdmin]);
 
   // Auth actions
-  const loginWithEmail = async (email: string, password: string) => {
+  const loginWithEmail = async (email: string, password: string): Promise<boolean> => {
     const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-    await resolveUserRole(cred.user);
+    return resolveUserRole(cred.user);
   };
 
   const registerWithEmail = async (name: string, email: string, password: string) => {
     const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
     await updateProfile(cred.user, { displayName: name.trim() });
-    await sendEmailVerification(cred.user);
+    await sendEmailVerification(cred.user).catch(() => {});
     await resolveUserRole(cred.user);
   };
 
-  const loginWithGoogle = async () => {
+  const loginWithGoogle = async (): Promise<boolean> => {
     const cred = await signInWithPopup(auth, googleProvider);
-    await resolveUserRole(cred.user);
+    return resolveUserRole(cred.user);
   };
 
   const resendVerification = async () => {
@@ -741,7 +760,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, password);
       newUid = cred.user.uid;
       await updateProfile(cred.user, { displayName: cleanName });
-      await sendEmailVerification(cred.user);
+      await sendEmailVerification(cred.user).catch(() => {});
       await signOut(secondaryAuth);
     } catch (err) {
       await signOut(secondaryAuth).catch(() => {});
