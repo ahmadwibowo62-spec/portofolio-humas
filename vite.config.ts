@@ -28,6 +28,9 @@ export default defineConfig(() => {
         },
       },
     ],
+    define: {
+      'import.meta.env.VITE_OFFICIAL_APP_URL': JSON.stringify(process.env.APP_URL || ''),
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

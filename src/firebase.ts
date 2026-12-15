@@ -23,6 +23,12 @@ export const activeFirebaseConfig = hasEnvOverride
     }
   : firebaseAppletConfig;
 
+export const isGoogleHostedStarterProject =
+  Boolean(activeFirebaseConfig.projectId) &&
+  activeFirebaseConfig.projectId.startsWith('gen-lang-client-');
+
+export const OFFICIAL_APP_URL = (import.meta.env.VITE_OFFICIAL_APP_URL || '').replace(/\/+$/, '');
+
 const defaultApp =
   getApps().find((a) => a.name === '[DEFAULT]') ?? initializeApp(activeFirebaseConfig);
 

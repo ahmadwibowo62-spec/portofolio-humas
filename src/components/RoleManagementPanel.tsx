@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useHumas } from '../context/HumasContext';
-import { PRIMARY_ADMIN_EMAIL } from '../firebase';
+import { PRIMARY_ADMIN_EMAIL, isGoogleHostedStarterProject } from '../firebase';
 import { StaffAccount, StaffRole } from '../types/humas';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
@@ -41,7 +41,9 @@ export const RoleManagementPanel: React.FC = () => {
     rejectRoleRequest,
   } = useHumas();
 
-  const [provisionMode, setProvisionMode] = useState<'create' | 'email' | 'uid'>('create');
+  const [provisionMode, setProvisionMode] = useState<'create' | 'email' | 'uid'>(
+    isGoogleHostedStarterProject ? 'email' : 'create'
+  );
   const [nameInput, setNameInput] = useState('');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');

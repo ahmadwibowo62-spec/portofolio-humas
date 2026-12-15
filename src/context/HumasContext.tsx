@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   User,
   createUserWithEmailAndPassword,
@@ -175,6 +175,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [isAccountDisabled, setIsAccountDisabled] = useState(false);
   const [myRoleRequest, setMyRoleRequest] = useState<RoleRequest | null>(null);
   const [firestoreConnected, setFirestoreConnected] = useState(true);
+  const bootstrapInFlightRef = useRef<Record<string, Promise<boolean>>>({});
 
   useEffect(() => {
     testFirestoreConnection().then((ok) => setFirestoreConnected(ok));
@@ -230,8 +231,9 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       // Primary admin bootstrap if record doesn't exist yet (verified email required)
       if (normalizedEmail === PRIMARY_ADMIN_EMAIL) {
-        try {
-          await setDoc(roleRef, {
+        const key = firebaseUser.uid;
+        if (!bootstrapInFlightRef.current[key]) {
+          bootstrapInFlightRef.current[key] = setDoc(roleRef, {
             email: normalizedEmail,
             name: firebaseUser.displayName || 'Admin Utama Sekolah',
             role: 'admin',
@@ -239,10 +241,14 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             assignedBy: firebaseUser.uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
-        } catch {
-          // Primary admin still authorized by email rule even before doc creation
+          })
+            .then(() => true)
+            .catch(() => true)
+            .finally(() => {
+              delete bootstrapInFlightRef.current[key];
+            });
         }
+        await bootstrapInFlightRef.current[key];
         setStaffRole('admin');
         setIsAccountDisabled(false);
         setMyRoleRequest(null);
@@ -317,7 +323,13 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const unsubRole = onSnapshot(
       doc(db, 'admins', user.uid),
       (snap) => {
-        const normalizedEmail = (user.email || '').trim().toLowerCase();
+        const normalizedEmail = (
+          user.email ||
+          user.providerData?.find((p) => Boolean(p?.email))?.email ||
+          ''
+        )
+          .trim()
+          .toLowerCase();
         if (normalizedEmail === PRIMARY_ADMIN_EMAIL && user.emailVerified) {
           setStaffRole('admin');
           setIsAccountDisabled(false);
@@ -500,6 +512,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Auth actions
   const loginWithEmail = async (email: string, password: string): Promise<boolean> => {
     const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+    setUser(cred.user);
     return resolveUserRole(cred.user);
   };
 
@@ -507,11 +520,13 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
     await updateProfile(cred.user, { displayName: name.trim() });
     await sendEmailVerification(cred.user).catch(() => {});
+    setUser(cred.user);
     await resolveUserRole(cred.user);
   };
 
   const loginWithGoogle = async (): Promise<boolean> => {
     const cred = await signInWithPopup(auth, googleProvider);
+    setUser(cred.user);
     return resolveUserRole(cred.user);
   };
 
@@ -773,7 +788,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('auth/operation-not-allowed')) {
         throw new Error(
-          'Provider Email & Password belum diaktifkan di Firebase Console (Authentication → Sign-in method → Email/Password). Aktifkan terlebih dahulu atau gunakan menu Undang via Email Google.'
+          'Provider Email & Password belum aktif pada proyek Firebase saat ini. Gunakan tab "Undang Email Google" agar staf langsung masuk dengan akun Google sekolah tanpa sandi terpisah.'
         );
       }
       if (msg.includes('auth/email-already-in-use')) {

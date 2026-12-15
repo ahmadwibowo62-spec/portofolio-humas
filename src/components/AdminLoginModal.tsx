@@ -19,7 +19,12 @@ import {
   X,
 } from 'lucide-react';
 import { useHumas } from '../context/HumasContext';
-import { activeFirebaseConfig } from '../firebase';
+import {
+  OFFICIAL_APP_URL,
+  PRIMARY_ADMIN_EMAIL,
+  activeFirebaseConfig,
+  isGoogleHostedStarterProject,
+} from '../firebase';
 
 interface AdminLoginModalProps {
   isOpen: boolean;
@@ -81,7 +86,8 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
   // Live check whether current hostname is in Firebase Auth authorizedDomains
   const [domainAllowed, setDomainAllowed] = useState<boolean | null>(null);
-  const [suggestedPreviewHost, setSuggestedPreviewHost] = useState<string>('');
+  const [suggestedPreviewUrl, setSuggestedPreviewUrl] = useState<string>(OFFICIAL_APP_URL);
+  const [showEmailForm, setShowEmailForm] = useState<boolean>(!isGoogleHostedStarterProject);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -109,11 +115,27 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
         );
         setDomainAllowed(allowed);
         if (!allowed) {
-          const previewCandidate =
-            list.find((d) => d.startsWith('ais-dev-') && d.endsWith('.run.app')) ||
-            list.find((d) => d.startsWith('ais-pre-') && d.endsWith('.run.app')) ||
-            '';
-          setSuggestedPreviewHost(previewCandidate);
+          let officialHost = '';
+          if (OFFICIAL_APP_URL) {
+            try {
+              const parsed = new URL(OFFICIAL_APP_URL).hostname;
+              if (list.some((d) => parsed === d || parsed.endsWith(`.${d}`))) {
+                officialHost = parsed;
+              }
+            } catch {
+              // Ignore invalid URL
+            }
+          }
+          if (!officialHost) {
+            const reversed = [...list].reverse();
+            officialHost =
+              reversed.find((d) => d.startsWith('ais-dev-') && d.endsWith('.run.app')) ||
+              reversed.find((d) => d.startsWith('ais-pre-') && d.endsWith('.run.app')) ||
+              '';
+          }
+          setSuggestedPreviewUrl(
+            officialHost ? `https://${officialHost}` : OFFICIAL_APP_URL
+          );
         }
       })
       .catch(() => {
@@ -173,14 +195,17 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
     if (msg.includes('auth/unauthorized-domain')) {
       setErrorKind('unauthorized-domain');
-      return `Domain "${currentHostname || 'saat ini'}" belum terdaftar di daftar Authorized Domains Firebase Auth untuk login popup Google.`;
+      return `Domain "${currentHostname || 'saat ini'}" belum terdaftar di daftar Authorized Domains Firebase untuk login Google.`;
     }
     if (msg.includes('auth/operation-not-allowed')) {
       setErrorKind('email-disabled');
-      return 'Login dengan Email & Kata Sandi belum diaktifkan di Firebase Console sekolah. Aktifkan provider Email/Password atau gunakan Masuk Cepat dengan Google Sekolah.';
+      return isGoogleHostedStarterProject
+        ? 'Login dengan Email & Kata Sandi belum diaktifkan pada proyek Firebase bawaan. Silakan klik tombol "Masuk Cepat dengan Google Sekolah" di atas menggunakan akun Google Anda.'
+        : 'Login dengan Email & Kata Sandi belum diaktifkan di Firebase Console sekolah. Aktifkan provider Email/Password atau gunakan Masuk Cepat dengan Google Sekolah.';
     }
     if (msg.includes('auth/popup-blocked')) {
-      return 'Jendela login Google diblokir oleh browser. Izinkan pop-up pada bilah alamat browser atau masuk dengan Email & Kata Sandi.';
+      setErrorKind('unauthorized-domain');
+      return 'Jendela login Google diblokir oleh browser atau frame pratinjau. Klik "Buka di Tab Baru" di bawah atau izinkan pop-up pada browser Anda.';
     }
     if (
       msg.includes('auth/invalid-credential') ||
@@ -190,10 +215,10 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
       return 'Email atau kata sandi belum cocok. Periksa kembali penulisan atau gunakan "Lupa kata sandi?".';
     }
     if (msg.includes('auth/user-not-found')) {
-      return 'Email tersebut belum terdaftar. Silakan buat akun staf terlebih dahulu atau masuk dengan Google.';
+      return 'Email tersebut belum terdaftar. Silakan masuk dengan Google atau buat akun staf terlebih dahulu.';
     }
     if (msg.includes('auth/email-already-in-use')) {
-      return 'Email ini sudah memiliki akun. Silakan langsung masuk menggunakan Email & Sandi atau Google.';
+      return 'Email ini sudah memiliki akun. Silakan langsung masuk menggunakan Google atau Email & Sandi.';
     }
     if (msg.includes('auth/weak-password')) {
       return 'Kata sandi minimal harus 6 karakter agar aman.';
@@ -480,7 +505,11 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                     Akun Belum Memiliki Role Admin / HUMAS
                   </p>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                    Kirim permintaan akses di bawah agar Admin Sekolah dapat menetapkan role Anda melalui menu Pengaturan User &amp; Role.
+                    Untuk akses otomatis Admin Utama pertama kali, gunakan akun Google{' '}
+                    <span className="font-mono font-semibold text-[#0F172A] dark:text-slate-200">
+                      {PRIMARY_ADMIN_EMAIL}
+                    </span>
+                    . Jika Anda masuk dengan email staf lain, kirim permintaan akses di bawah agar disetujui Admin Sekolah.
                   </p>
                 </div>
 
@@ -621,18 +650,31 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
             {authMode === 'login' && (
               <>
                 {domainAllowed === false && currentHostname && (
-                  <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+                  <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200 space-y-2.5">
                     <p className="font-semibold">
-                      Domain &ldquo;{currentHostname}&rdquo; belum ada di Authorized Domains Firebase
+                      Domain &ldquo;{currentHostname}&rdquo; belum diizinkan untuk login Google
                     </p>
                     <p className="text-[11px] leading-relaxed">
-                      Login popup Google akan ditolak pada domain ini sampai ditambahkan di Firebase Console, atau masuk lewat Email &amp; Kata Sandi di bawah.
+                      {isGoogleHostedStarterProject
+                        ? 'Login Google hanya aktif pada URL aplikasi resmi yang terdaftar. Buka aplikasi melalui URL resmi di bawah, atau hubungkan proyek Firebase milik sekolah Anda sendiri.'
+                        : 'Tambahkan domain ini ke Authorized Domains di Firebase Console, atau buka lewat URL resmi aplikasi di bawah.'}
                     </p>
                     <div className="flex flex-wrap gap-2">
+                      {suggestedPreviewUrl && !suggestedPreviewUrl.includes(currentHostname) && (
+                        <a
+                          href={suggestedPreviewUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold hover:bg-[#0369A1]"
+                        >
+                          <span>Buka URL Resmi Aplikasi</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={copyHostname}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-[11px] font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-[11px] font-semibold cursor-pointer"
                       >
                         {copiedDomain ? (
                           <Check className="w-3 h-3 text-emerald-600" />
@@ -641,25 +683,14 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                         )}
                         <span>{copiedDomain ? 'Domain Disalin' : 'Salin Domain'}</span>
                       </button>
-                      {activeFirebaseConfig.projectId && (
+                      {!isGoogleHostedStarterProject && activeFirebaseConfig.projectId && (
                         <a
                           href={`https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/settings`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-700 text-white text-[11px] font-semibold hover:bg-amber-800"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-700 text-white text-[11px] font-semibold hover:bg-amber-800"
                         >
-                          <span>Tambahkan di Firebase</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
-                      {suggestedPreviewHost && suggestedPreviewHost !== currentHostname && (
-                        <a
-                          href={`https://${suggestedPreviewHost}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold hover:bg-[#0369A1]"
-                        >
-                          <span>Buka URL Resmi</span>
+                          <span>Authorized Domains</span>
                           <ExternalLink className="w-3 h-3" />
                         </a>
                       )}
@@ -667,29 +698,41 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                   </div>
                 )}
 
-                {/* 1-Click Google Login (Recommended & Fastest) */}
-                <div className="space-y-2">
+                {/* 1-Click Google Login (Primary & Recommended) */}
+                <div className="space-y-2.5">
                   <button
                     type="button"
                     disabled={loading}
                     onClick={handleGoogleLogin}
-                    className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-semibold text-[#0F172A] dark:text-white transition-colors cursor-pointer disabled:opacity-60"
+                    className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl bg-[#0F172A] dark:bg-[#0284C7] hover:opacity-95 text-white text-sm font-semibold transition-opacity cursor-pointer disabled:opacity-60"
                   >
-                    <ShieldCheck className="w-4 h-4 text-[#0284C7]" />
+                    <ShieldCheck className="w-4 h-4 text-sky-300 dark:text-white" />
                     <span>Masuk Cepat dengan Google Sekolah</span>
                   </button>
-                  <p className="text-[11px] text-center text-slate-500 dark:text-slate-400">
-                    Direkomendasikan untuk akun <span className="font-mono">@guru.sma.belajar.id</span> atau Google Workspace sekolah.
+                  <p className="text-[11px] text-center text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Admin Utama (<span className="font-mono">{PRIMARY_ADMIN_EMAIL}</span>) dan Staf HUMAS terundang dapat langsung masuk dengan Google.
                   </p>
                 </div>
 
-                <div className="relative flex items-center py-0.5">
-                  <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
-                  <span className="shrink mx-3 text-xs text-slate-400">
-                    atau masuk dengan Email &amp; Sandi
-                  </span>
-                  <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
-                </div>
+                {isGoogleHostedStarterProject && !showEmailForm ? (
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 text-center">
+                    <button
+                      type="button"
+                      onClick={() => setShowEmailForm(true)}
+                      className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-[#0284C7] dark:hover:text-sky-400 cursor-pointer"
+                    >
+                      Opsi lain: Masuk dengan Email &amp; Kata Sandi
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="relative flex items-center py-0.5">
+                      <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+                      <span className="shrink mx-3 text-xs text-slate-400">
+                        atau masuk dengan Email &amp; Sandi
+                      </span>
+                      <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+                    </div>
 
                 <form onSubmit={handleEmailSubmit} className="space-y-4">
                   <div>
@@ -779,18 +822,20 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                   </button>
                 </form>
 
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 text-center">
-                  <button
-                    type="button"
-                    onClick={() => switchMode('register')}
-                    className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#0284C7] dark:hover:text-sky-400 cursor-pointer"
-                  >
-                    Belum punya akun?{' '}
-                    <span className="font-semibold text-[#0284C7] dark:text-sky-400 underline underline-offset-4">
-                      Daftar &amp; Ajukan Akses Staf
-                    </span>
-                  </button>
-                </div>
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 text-center">
+                      <button
+                        type="button"
+                        onClick={() => switchMode('register')}
+                        className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#0284C7] dark:hover:text-sky-400 cursor-pointer"
+                      >
+                        Belum punya akun?{' '}
+                        <span className="font-semibold text-[#0284C7] dark:text-sky-400 underline underline-offset-4">
+                          Daftar &amp; Ajukan Akses Staf
+                        </span>
+                      </button>
+                    </div>
+                  </>
+                )}
               </>
             )}
 
@@ -923,25 +968,28 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
                 {errorKind === 'unauthorized-domain' && (
                   <div className="pt-2 border-t border-rose-200/80 dark:border-rose-900/60 space-y-2 text-[11px] text-rose-800 dark:text-rose-200">
-                    <p className="font-semibold">Cara Mengatasi (1 Menit):</p>
-                    <ol className="list-decimal list-inside space-y-1">
-                      <li>
-                        Salin domain ini:{' '}
-                        <code className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-900 font-mono select-all">
-                          {currentHostname}
-                        </code>
-                      </li>
-                      <li>
-                        Buka Firebase Console → <strong>Authentication</strong> →{' '}
-                        <strong>Settings</strong> → <strong>Authorized domains</strong> →{' '}
-                        <strong>Add domain</strong>.
-                      </li>
-                      <li>
-                        Atau masuk langsung menggunakan formulir{' '}
-                        <strong>Email &amp; Kata Sandi</strong> di atas (aktif di semua domain).
-                      </li>
-                    </ol>
+                    <p className="font-semibold">Solusi Cepat:</p>
+                    <p className="leading-relaxed">
+                      {isGoogleHostedStarterProject
+                        ? 'Buka aplikasi melalui URL resmi yang sudah terdaftar di bawah (tab baru) agar pop-up login Google berjalan lancar tanpa terblokir domain atau frame pratinjau.'
+                        : 'Tambahkan domain ini ke Firebase Console → Authentication → Settings → Authorized domains, atau buka melalui URL resmi di bawah.'}
+                    </p>
                     <div className="flex flex-wrap gap-2 pt-1">
+                      {(suggestedPreviewUrl || OFFICIAL_APP_URL || typeof window !== 'undefined') && (
+                        <a
+                          href={
+                            suggestedPreviewUrl && !suggestedPreviewUrl.includes(currentHostname)
+                              ? suggestedPreviewUrl
+                              : OFFICIAL_APP_URL || window.location.href
+                          }
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0284C7] text-white font-semibold hover:bg-[#0369A1]"
+                        >
+                          <span>Buka di Tab Baru</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
                       {currentHostname && (
                         <button
                           type="button"
@@ -956,7 +1004,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                           <span>{copiedDomain ? 'Domain Disalin' : 'Salin Domain'}</span>
                         </button>
                       )}
-                      {activeFirebaseConfig.projectId && (
+                      {!isGoogleHostedStarterProject && activeFirebaseConfig.projectId && (
                         <a
                           href={`https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/settings`}
                           target="_blank"
@@ -971,7 +1019,7 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                   </div>
                 )}
 
-                {errorKind === 'email-disabled' && activeFirebaseConfig.projectId && (
+                {errorKind === 'email-disabled' && !isGoogleHostedStarterProject && activeFirebaseConfig.projectId && (
                   <div className="pt-2 border-t border-rose-200/80 dark:border-rose-900/60">
                     <a
                       href={`https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/providers`}
