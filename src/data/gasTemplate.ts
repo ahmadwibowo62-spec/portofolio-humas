@@ -3,12 +3,16 @@ export const GAS_CODE_GS_TEMPLATE = `/**
  *
  * Cara Deployment:
  * 1. Buka https://script.google.com/ -> Proyek Baru.
+ *    (Catatan untuk akun @guru.sma.belajar.id / Google Workspace: jika opsi
+ *     "Anyone" diblokir admin sekolah, buat proyek ini memakai akun @gmail.com
+ *     pribadi, lalu bagikan/Share folder Drive sekolah sebagai Editor ke akun tsb.)
  * 2. Tempel seluruh kode ini ke Code.gs, lalu sesuaikan ROOT_FOLDER_ID.
- * 3. Klik "Deploy" -> "New deployment" -> Type: "Web app".
- * 4. Execute as: "Me (akun Google sekolah Anda)".
- * 5. Who has access: "Anyone".
- * 6. Salin Web App URL dan simpan ke VITE_GAS_WEBAPP_URL di file .env
- *    atau tempel langsung pada tab Pengaturan & Integrasi di Portal Admin.
+ * 3. Jalankan fungsi "cekIzinDrive" satu kali di editor untuk menyelesaikan "Review Permissions".
+ * 4. Klik "Deploy" -> "New deployment" -> Type: "Web app".
+ * 5. Execute as: "Me".
+ * 6. Who has access: "Anyone" (wajib "Anyone" agar browser tidak terkena blokir CORS / Failed to fetch).
+ * 7. Salin Web App URL yang berakhiran /exec dan tempel pada tab Pengaturan & Integrasi.
+ * 8. Setiap kali mengubah Code.gs, klik Deploy -> Manage deployments -> Edit -> Version: "New version" -> Deploy.
  */
 
 // Ganti dengan ID Folder Google Drive utama sekolah Anda
@@ -30,6 +34,12 @@ function doGet() {
       timestamp: new Date().toISOString(),
     })
   ).setMimeType(ContentService.MimeType.JSON);
+}
+
+// Jalankan fungsi ini sekali dari editor Apps Script untuk memberi izin akses Google Drive
+function cekIzinDrive() {
+  const folder = getOrCreateTargetFolder('mou_pdf');
+  Logger.log('Akses Google Drive aktif. Folder target: ' + folder.getName());
 }
 
 function doPost(e) {

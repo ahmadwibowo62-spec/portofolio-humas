@@ -31,9 +31,238 @@ export function setCustomGasWebAppUrl(url: string): void {
   }
 }
 
+export interface GasUrlValidationResult {
+  valid: boolean;
+  normalizedUrl: string;
+  isWorkspaceScoped: boolean;
+  error?: string;
+}
+
+export type GasDiagnosticReason =
+  | 'ok'
+  | 'invalid_url'
+  | 'cors_or_auth_blocked'
+  | 'network_blocked'
+  | 'unexpected_response'
+  | 'http_error';
+
+export interface GasConnectionTestResult {
+  ok: boolean;
+  reason: GasDiagnosticReason;
+  normalizedUrl: string;
+  isWorkspaceScoped: boolean;
+  message: string;
+  hints: string[];
+  service?: string;
+}
+
+const GAS_EXEC_URL_REGEX =
+  /^https:\/\/script\.google\.com\/(?:a\/macros\/[^/]+\/s|macros\/s)\/[A-Za-z0-9_-]+\/exec$/i;
+
+export function validateGasWebAppUrl(rawUrl: string): GasUrlValidationResult {
+  const cleaned = rawUrl.trim().replace(/[?#].*$/, '').replace(/\/+$/, '');
+  const isWorkspaceScoped = /script\.google\.com\/a\/macros\//i.test(cleaned);
+
+  if (!cleaned) {
+    return {
+      valid: false,
+      normalizedUrl: '',
+      isWorkspaceScoped: false,
+      error: 'Masukkan URL Web App Google Apps Script terlebih dahulu.',
+    };
+  }
+
+  if (!/^https:\/\//i.test(cleaned)) {
+    return {
+      valid: false,
+      normalizedUrl: cleaned,
+      isWorkspaceScoped,
+      error: 'URL Web App wajib menggunakan awalan https://.',
+    };
+  }
+
+  if (/drive\.google\.com/i.test(cleaned)) {
+    return {
+      valid: false,
+      normalizedUrl: cleaned,
+      isWorkspaceScoped: false,
+      error:
+        'URL tersebut adalah tautan Google Drive, bukan URL Web App Google Apps Script. Ambil URL dari menu Deploy -> Web app di script.google.com.',
+    };
+  }
+
+  if (/script\.google\.com\/(?:home\/projects|d\/).*(?:\/edit)?$/i.test(cleaned) || /\/edit$/i.test(cleaned)) {
+    return {
+      valid: false,
+      normalizedUrl: cleaned,
+      isWorkspaceScoped,
+      error:
+        'URL tersebut adalah tautan editor skrip (/edit). Klik "Deploy" -> "New deployment" -> pilih tipe "Web app", lalu salin URL yang berakhiran /exec.',
+    };
+  }
+
+  if (/\/dev$/i.test(cleaned)) {
+    return {
+      valid: false,
+      normalizedUrl: cleaned,
+      isWorkspaceScoped,
+      error:
+        'URL berakhiran /dev adalah URL uji privat dan selalu diblokir browser (Failed to fetch). Gunakan URL produksi yang berakhiran /exec.',
+    };
+  }
+
+  if (!GAS_EXEC_URL_REGEX.test(cleaned)) {
+    return {
+      valid: false,
+      normalizedUrl: cleaned,
+      isWorkspaceScoped,
+      error:
+        'Format URL Web App tidak valid. Contoh yang benar: https://script.google.com/macros/s/AKfycb.../exec',
+    };
+  }
+
+  return {
+    valid: true,
+    normalizedUrl: cleaned,
+    isWorkspaceScoped,
+  };
+}
+
 export function isGasConfigured(): boolean {
-  const url = getGasWebAppUrl();
-  return Boolean(url && /^https:\/\/script\.google\.com\/macros\/s\/.+/.test(url));
+  return validateGasWebAppUrl(getGasWebAppUrl()).valid;
+}
+
+export async function testGasConnection(rawUrl: string): Promise<GasConnectionTestResult> {
+  const validation = validateGasWebAppUrl(rawUrl);
+  if (!validation.valid) {
+    return {
+      ok: false,
+      reason: 'invalid_url',
+      normalizedUrl: validation.normalizedUrl,
+      isWorkspaceScoped: validation.isWorkspaceScoped,
+      message: validation.error || 'URL Web App tidak valid.',
+      hints: [
+        'Buka proyek Anda di script.google.com -> klik Deploy -> New deployment -> pilih Web app.',
+        'Salin URL Web App yang berakhiran /exec.',
+      ],
+    };
+  }
+
+  const target = validation.normalizedUrl;
+
+  try {
+    const res = await fetch(target, {
+      method: 'GET',
+      redirect: 'follow',
+      cache: 'no-store',
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        reason: 'http_error',
+        normalizedUrl: target,
+        isWorkspaceScoped: validation.isWorkspaceScoped,
+        message: `Endpoint merespons dengan status HTTP ${res.status}.`,
+        hints: [
+          'Buka ulang URL /exec di tab baru untuk memastikan skrip tidak mengalami error.',
+          'Jika baru mengubah Code.gs, lakukan Deploy -> Manage deployments -> Edit -> pilih Version: New version -> Deploy.',
+        ],
+      };
+    }
+
+    const rawText = await res.text();
+    let data: { status?: string; service?: string } | null = null;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      return {
+        ok: false,
+        reason: 'unexpected_response',
+        normalizedUrl: target,
+        isWorkspaceScoped: validation.isWorkspaceScoped,
+        message:
+          'Endpoint tidak mengembalikan JSON (kemungkinan menampilkan halaman login atau halaman error Google).',
+        hints: [
+          'Pastikan saat Deploy Web App: Execute as = "Me" dan Who has access = "Anyone".',
+          'Pastikan kode doGet() dari template Code.gs sudah ditempel dan di-deploy dengan New version.',
+        ],
+      };
+    }
+
+    if (data?.status === 'ready') {
+      return {
+        ok: true,
+        reason: 'ok',
+        normalizedUrl: target,
+        isWorkspaceScoped: validation.isWorkspaceScoped,
+        service: data.service || 'HumasLoka Google Drive Storage Bridge',
+        message: `Terhubung: ${data.service || 'Google Apps Script Bridge'} siap menerima unggahan.`,
+        hints: [],
+      };
+    }
+
+    return {
+      ok: false,
+      reason: 'unexpected_response',
+      normalizedUrl: target,
+      isWorkspaceScoped: validation.isWorkspaceScoped,
+      message: 'Endpoint merespons JSON tetapi format tidak sesuai dengan template HumasLoka.',
+      hints: [
+        'Salin ulang kode Code.gs dari panel di bawah, lalu lakukan Deploy -> Manage deployments -> Edit -> New version.',
+      ],
+    };
+  } catch (err) {
+    // Probe sekunder dengan mode no-cors untuk membedakan blokir CORS/redirect login vs jaringan putus
+    let serverReachableOpaque = false;
+    try {
+      await fetch(target, {
+        method: 'GET',
+        mode: 'no-cors',
+        cache: 'no-store',
+      });
+      serverReachableOpaque = true;
+    } catch {
+      serverReachableOpaque = false;
+    }
+
+    if (serverReachableOpaque) {
+      const hints = [
+        'Di editor script.google.com, buka Deploy -> Manage deployments -> Edit, lalu pastikan "Who has access" dipilih "Anyone" (bukan "Only myself" atau "Anyone within sekolah").',
+        'Klik tombol "Cek URL di Tab Baru" di bawah: jika browser meminta login Google atau menolak akses, berarti Web App belum terbuka untuk publik.',
+        'Jika Anda memakai akun sekolah (@guru.sma.belajar.id) dan opsi "Anyone" dikunci admin Workspace, deploy Code.gs menggunakan akun @gmail.com pribadi (akses: Anyone), lalu bagikan (Share) folder Google Drive sekolah sebagai Editor ke akun @gmail.com tersebut.',
+        'Setelah menyalin/mengedit Code.gs, jalankan sekali fungsi doGet di editor Apps Script atau pilih Version: New version saat Deploy agar izin Review Permissions selesai diberikan.',
+      ];
+
+      if (validation.isWorkspaceScoped) {
+        hints.unshift(
+          'Terdeteksi URL domain Workspace (/a/macros/...). Sebagian domain pendidikan (seperti belajar.id) memblokir akses publik Web App dari aplikasi web eksternal.'
+        );
+      }
+
+      return {
+        ok: false,
+        reason: 'cors_or_auth_blocked',
+        normalizedUrl: target,
+        isWorkspaceScoped: validation.isWorkspaceScoped,
+        message:
+          'Server Google Apps Script merespons, tetapi browser memblokir koneksi (CORS / Redirect ke Login Google).',
+        hints,
+      };
+    }
+
+    return {
+      ok: false,
+      reason: 'network_blocked',
+      normalizedUrl: target,
+      isWorkspaceScoped: validation.isWorkspaceScoped,
+      message: `Gagal menjangkau server Google Apps Script (${err instanceof Error ? err.message : 'Failed to fetch'}).`,
+      hints: [
+        'Periksa koneksi internet Anda atau coba matikan sementara ekstensi pemblokir skrip/iklan (AdBlock/Privacy Badger) pada browser.',
+        'Pastikan URL /exec disalin utuh tanpa spasi atau karakter tambahan.',
+      ],
+    };
+  }
 }
 
 /**
@@ -120,6 +349,11 @@ export async function uploadFileToDrive(
     };
   }
 
+  const validation = validateGasWebAppUrl(gasUrl);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'URL Web App Google Apps Script tidak valid.');
+  }
+
   onProgress?.(45, `Mengirim ${file.name} ke Google Drive Sekolah...`);
 
   const payload = {
@@ -132,7 +366,7 @@ export async function uploadFileToDrive(
 
   let response: Response;
   try {
-    response = await fetch(gasUrl, {
+    response = await fetch(validation.normalizedUrl, {
       method: 'POST',
       headers: {
         // Menggunakan text/plain agar terhindar dari CORS preflight OPTIONS pada Google Apps Script
@@ -141,11 +375,13 @@ export async function uploadFileToDrive(
       body: JSON.stringify(payload),
     });
   } catch (err) {
-    throw new Error(
-      `Gagal menghubungi endpoint Google Apps Script: ${
-        err instanceof Error ? err.message : 'Koneksi jaringan terputus'
-      }`
-    );
+    const rawMsg = err instanceof Error ? err.message : 'Koneksi jaringan terputus';
+    if (/failed to fetch|networkerror|load failed/i.test(rawMsg)) {
+      throw new Error(
+        'Gagal menghubungi Google Apps Script (diblokir CORS/izin akses). Buka Pengaturan & Integrasi -> pastikan deployment Web App berakhiran /exec dengan akses "Anyone" (atau deploy via @gmail.com jika akun belajar.id membatasi akses publik).'
+      );
+    }
+    throw new Error(`Gagal menghubungi endpoint Google Apps Script: ${rawMsg}`);
   }
 
   if (!response.ok) {

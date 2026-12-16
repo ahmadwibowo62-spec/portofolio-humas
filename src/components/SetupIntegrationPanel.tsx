@@ -1,27 +1,43 @@
 import React, { useState } from 'react';
-import { Check, Copy, Database, Globe, KeyRound, RefreshCw } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  Database,
+  ExternalLink,
+  Globe,
+  KeyRound,
+  RefreshCw,
+} from 'lucide-react';
 import { GAS_CODE_GS_TEMPLATE } from '../data/gasTemplate';
 import {
+  GasConnectionTestResult,
   getGasWebAppUrl,
   isGasConfigured,
   setCustomGasWebAppUrl,
+  testGasConnection,
+  validateGasWebAppUrl,
 } from '../utils/driveUploader';
 import { useHumas } from '../context/HumasContext';
 
 export const SetupIntegrationPanel: React.FC = () => {
   const { seedSampleDataToFirestore } = useHumas();
   const [gasUrlInput, setGasUrlInput] = useState(getGasWebAppUrl());
+  const [gasConfigured, setGasConfigured] = useState(isGasConfigured());
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedEnv, setCopiedEnv] = useState(false);
   const [testStatus, setTestStatus] = useState<{
     type: 'idle' | 'loading' | 'ok' | 'error';
     message: string;
-  }>({ type: 'idle', message: '' });
+    hints: string[];
+    checkUrl?: string;
+  }>({ type: 'idle', message: '', hints: [] });
   const [seeding, setSeeding] = useState(false);
   const [seedMessage, setSeedMessage] = useState('');
 
   const envSnippet = `# URL Google Apps Script Web App untuk unggah berkas ke Google Drive
-VITE_GAS_WEBAPP_URL="${gasUrlInput || 'https://script.google.com/macros/s/AKfycb.../exec'}"
+VITE_GAS_WEBAPP_URL="${gasUrlInput.trim() || 'https://script.google.com/macros/s/AKfycb.../exec'}"
 
 # Variabel Firebase (opsional jika menggunakan firebase-applet-config.json)
 VITE_FIREBASE_API_KEY="YOUR_FIREBASE_API_KEY"
@@ -34,12 +50,38 @@ VITE_FIREBASE_DATABASE_ID="(default)"`;
 
   const handleSaveGasUrl = (e: React.FormEvent) => {
     e.preventDefault();
-    setCustomGasWebAppUrl(gasUrlInput);
+    const trimmed = gasUrlInput.trim();
+    if (!trimmed) {
+      setCustomGasWebAppUrl('');
+      setGasConfigured(isGasConfigured());
+      setTestStatus({
+        type: 'ok',
+        message: 'URL kustom dihapus. Aplikasi kembali menggunakan VITE_GAS_WEBAPP_URL atau mode simulasi.',
+        hints: [],
+      });
+      return;
+    }
+
+    const validation = validateGasWebAppUrl(trimmed);
+    if (!validation.valid) {
+      setTestStatus({
+        type: 'error',
+        message: validation.error || 'Format URL Web App tidak valid.',
+        hints: [
+          'Pastikan Anda menyalin URL hasil Deploy Web App yang berakhiran /exec, bukan URL /dev atau /edit.',
+        ],
+      });
+      return;
+    }
+
+    setGasUrlInput(validation.normalizedUrl);
+    setCustomGasWebAppUrl(validation.normalizedUrl);
+    setGasConfigured(isGasConfigured());
     setTestStatus({
       type: 'ok',
-      message: gasUrlInput.trim()
-        ? 'URL Web App Google Apps Script disimpan pada browser ini.'
-        : 'URL kustom dihapus. Aplikasi kembali menggunakan VITE_GAS_WEBAPP_URL atau mode simulasi.',
+      message: 'URL Web App Google Apps Script disimpan. Klik "Uji Koneksi" untuk memverifikasi akses.',
+      hints: [],
+      checkUrl: validation.normalizedUrl,
     });
   };
 
@@ -49,28 +91,34 @@ VITE_FIREBASE_DATABASE_ID="(default)"`;
       setTestStatus({
         type: 'error',
         message: 'Masukkan URL Web App Google Apps Script terlebih dahulu.',
+        hints: [],
       });
       return;
     }
-    setTestStatus({ type: 'loading', message: 'Menguji koneksi ke endpoint Google Apps Script...' });
-    try {
-      const res = await fetch(target);
-      const data = await res.json();
-      if (data?.status === 'ready') {
-        setTestStatus({
-          type: 'ok',
-          message: `Terhubung: ${data.service || 'Google Apps Script Bridge'} siap menerima unggahan.`,
-        });
-      } else {
-        setTestStatus({
-          type: 'error',
-          message: 'Endpoint merespons namun format tidak sesuai. Pastikan kode Code.gs sudah di-deploy ulang.',
-        });
-      }
-    } catch (err) {
+
+    setTestStatus({
+      type: 'loading',
+      message: 'Menguji koneksi & izin CORS ke endpoint Google Apps Script...',
+      hints: [],
+    });
+
+    const result: GasConnectionTestResult = await testGasConnection(target);
+    if (result.ok) {
+      setGasUrlInput(result.normalizedUrl);
+      setCustomGasWebAppUrl(result.normalizedUrl);
+      setGasConfigured(true);
+      setTestStatus({
+        type: 'ok',
+        message: `${result.message} URL otomatis disimpan pada browser ini.`,
+        hints: [],
+        checkUrl: result.normalizedUrl,
+      });
+    } else {
       setTestStatus({
         type: 'error',
-        message: `Gagal terhubung: ${err instanceof Error ? err.message : 'CORS atau URL tidak valid'}`,
+        message: result.message,
+        hints: result.hints,
+        checkUrl: /^https:\/\//i.test(result.normalizedUrl) ? result.normalizedUrl : undefined,
       });
     }
   };
@@ -120,7 +168,7 @@ VITE_FIREBASE_DATABASE_ID="(default)"`;
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Status saat ini:{' '}
                 <span className="font-semibold text-[#0F172A] dark:text-slate-200">
-                  {isGasConfigured() ? 'Terhubung ke Google Drive Sekolah' : 'Mode Simulasi Lokal'}
+                  {gasConfigured ? 'URL Tersimpan (Siap Diuji / Digunakan)' : 'Mode Simulasi Lokal'}
                 </span>
               </p>
             </div>
@@ -148,12 +196,13 @@ VITE_FIREBASE_DATABASE_ID="(default)"`;
             htmlFor="gas-url-input"
             className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
           >
-            URL Web App Google Apps Script (`VITE_GAS_WEBAPP_URL`)
+            URL Web App Google Apps Script (`VITE_GAS_WEBAPP_URL`) — wajib berakhiran <code className="font-mono">/exec</code>
           </label>
           <div className="flex flex-col sm:flex-row gap-3">
             <input
               id="gas-url-input"
-              type="url"
+              type="text"
+              inputMode="url"
               value={gasUrlInput}
               onChange={(e) => setGasUrlInput(e.target.value)}
               placeholder="https://script.google.com/macros/s/AKfycb.../exec"
@@ -168,24 +217,58 @@ VITE_FIREBASE_DATABASE_ID="(default)"`;
             <button
               type="button"
               onClick={handleTestGas}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-[#0F172A] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+              disabled={testStatus.type === 'loading'}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-[#0F172A] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Uji Koneksi</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${testStatus.type === 'loading' ? 'animate-spin' : ''}`} />
+              <span>{testStatus.type === 'loading' ? 'Menguji...' : 'Uji Koneksi'}</span>
             </button>
           </div>
         </form>
 
         {testStatus.message && (
-          <p
-            className={`mt-3 text-xs font-medium ${
+          <div
+            className={`mt-4 rounded-xl border p-4 text-xs ${
               testStatus.type === 'error'
-                ? 'text-rose-600 dark:text-rose-400'
-                : 'text-emerald-600 dark:text-emerald-400'
+                ? 'border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 text-rose-800 dark:text-rose-200'
+                : testStatus.type === 'ok'
+                  ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200'
+                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300'
             }`}
           >
-            {testStatus.message}
-          </p>
+            <div className="flex items-start gap-2.5 font-semibold">
+              {testStatus.type === 'error' ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+              ) : testStatus.type === 'ok' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <RefreshCw className="w-4 h-4 shrink-0 mt-0.5 animate-spin text-[#0284C7]" />
+              )}
+              <span>{testStatus.message}</span>
+            </div>
+
+            {testStatus.hints.length > 0 && (
+              <ol className="mt-2.5 ml-6 space-y-1.5 list-decimal text-xs leading-relaxed opacity-95">
+                {testStatus.hints.map((hint, idx) => (
+                  <li key={idx}>{hint}</li>
+                ))}
+              </ol>
+            )}
+
+            {testStatus.checkUrl && (
+              <div className="mt-3 ml-6">
+                <a
+                  href={testStatus.checkUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-current/20 font-semibold hover:opacity-85 transition"
+                >
+                  <span>Cek URL di Tab Baru</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            )}
+          </div>
         )}
       </div>
 
@@ -197,7 +280,7 @@ VITE_FIREBASE_DATABASE_ID="(default)"`;
               Kode Google Apps Script (`Code.gs`)
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Salin skrip berikut ke script.google.com, ganti <code className="font-mono">ROOT_FOLDER_ID</code>, lalu Deploy sebagai Web App (Execute as: Me, Access: Anyone).
+              Salin skrip berikut ke script.google.com, ganti <code className="font-mono">ROOT_FOLDER_ID</code>, jalankan <code className="font-mono">cekIzinDrive</code> sekali, lalu Deploy sebagai Web App (Execute as: Me, Access: Anyone). Jika akun <code className="font-mono">belajar.id</code> membatasi akses publik, deploy via akun <code className="font-mono">@gmail.com</code> yang diberi akses Editor ke folder Drive sekolah.
             </p>
           </div>
 
