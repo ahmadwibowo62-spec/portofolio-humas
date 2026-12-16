@@ -5,7 +5,7 @@ import {
   PublicationProof,
 } from '../types/humas';
 
-export const HERO_BANNER_IMAGE = '/src/assets/images/hero_school_partnership_1797340941379.jpg';
+export const HERO_BANNER_IMAGE = '/assets/aistudio/hal_smkn_1_sidayu_b04780dc.PNG';
 
 export const INITIAL_MOU_PARTNERS: MouPartner[] = [
   {

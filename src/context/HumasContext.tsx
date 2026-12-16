@@ -54,11 +54,13 @@ import {
   INITIAL_PUBLICATION_PROOFS,
 } from '../data/seedData';
 import {
+  SpreadsheetStaffRowPayload,
   SpreadsheetSyncResult,
   deleteDriveFile,
   getStoredSpreadsheetMeta,
   syncAllToSpreadsheet,
   syncRecordToSpreadsheet,
+  syncStaffSheetToSpreadsheet,
 } from '../utils/driveUploader';
 
 interface HumasContextValue {
@@ -131,7 +133,10 @@ interface HumasContextValue {
     email: string,
     password: string,
     role: StaffRole
-  ) => Promise<string>;
+  ) => Promise<{
+    uid: string;
+    mode: 'created_auth' | 'invited_google' | 'linked_existing' | 'invited_existing';
+  }>;
   inviteStaffByEmail: (email: string, name: string, role: StaffRole) => Promise<void>;
   assignStaffByUid: (
     uid: string,
@@ -166,6 +171,7 @@ interface HumasContextValue {
   lastSheetSyncAt: string;
   sheetSyncing: boolean;
   syncDatabaseToSpreadsheet: () => Promise<SpreadsheetSyncResult>;
+  syncAllStaffToSpreadsheet: () => Promise<boolean>;
 }
 
 const HumasContext = createContext<HumasContextValue | null>(null);
@@ -871,13 +877,72 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
+  const buildMergedStaffRows = useCallback(
+    (
+      accounts: StaffAccount[],
+      invites: RoleInvite[],
+      requests: RoleRequest[]
+    ): SpreadsheetStaffRowPayload[] => {
+      const seenEmails = new Set<string>();
+      const rows: SpreadsheetStaffRowPayload[] = [];
+
+      accounts.forEach((acc) => {
+        const cleanEmail = acc.email.trim().toLowerCase();
+        if (cleanEmail) seenEmails.add(cleanEmail);
+        rows.push({
+          uid: acc.uid,
+          name: acc.name,
+          email: cleanEmail,
+          role: acc.role,
+          isActive: acc.isActive,
+          statusLabel: acc.isActive ? 'Aktif' : 'Nonaktif',
+        });
+      });
+
+      invites.forEach((inv) => {
+        const cleanEmail = inv.email.trim().toLowerCase();
+        if (!cleanEmail || seenEmails.has(cleanEmail)) return;
+        seenEmails.add(cleanEmail);
+        rows.push({
+          uid: `invite:${cleanEmail}`,
+          name: inv.name,
+          email: cleanEmail,
+          role: inv.role,
+          isActive: true,
+          statusLabel: 'Menunggu Login Google',
+        });
+      });
+
+      requests.forEach((req) => {
+        if (req.status !== 'Menunggu') return;
+        const cleanEmail = req.email.trim().toLowerCase();
+        if (!cleanEmail || seenEmails.has(cleanEmail)) return;
+        seenEmails.add(cleanEmail);
+        rows.push({
+          uid: req.uid,
+          name: req.name,
+          email: cleanEmail,
+          role: 'calon_staf',
+          isActive: false,
+          statusLabel: 'Menunggu Persetujuan',
+        });
+      });
+
+      return rows;
+    },
+    []
+  );
+
   // --- Strict Admin-Only Role & User Management Actions ---
   const createStaffUserByAdmin = async (
     name: string,
     email: string,
     password: string,
     role: StaffRole
-  ): Promise<string> => {
+  ): Promise<{
+    uid: string;
+    mode: 'created_auth' | 'invited_google' | 'linked_existing' | 'invited_existing';
+  }> => {
     if (!auth.currentUser || !isAdmin) {
       throw new Error('Hanya Admin Sekolah yang berhak membuat akun staf.');
     }
@@ -902,14 +967,21 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       await signOut(secondaryAuth).catch(() => {});
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('auth/operation-not-allowed')) {
-        throw new Error(
-          'Provider Email & Password belum aktif pada proyek Firebase saat ini. Gunakan tab "Undang Email Google" agar staf langsung masuk dengan akun Google sekolah tanpa sandi terpisah.'
-        );
+        // Fallback mulus: simpan sebagai undangan Login Google & sinkronkan ke Spreadsheet
+        await inviteStaffByEmail(cleanEmail, cleanName, role);
+        return { uid: '', mode: 'invited_google' };
       }
       if (msg.includes('auth/email-already-in-use')) {
-        throw new Error(
-          'Email ini sudah terdaftar di Firebase Auth. Gunakan mode "Undang Email Google" atau "Auto UID / Sinkronisasi" agar UID terhubung otomatis.'
-        );
+        const existingUid =
+          staffAccounts.find((s) => s.email.trim().toLowerCase() === cleanEmail)?.uid ||
+          roleRequests.find((r) => r.email.trim().toLowerCase() === cleanEmail)?.uid ||
+          '';
+        if (existingUid) {
+          await assignStaffByUid(existingUid, cleanEmail, cleanName, role, password);
+          return { uid: existingUid, mode: 'linked_existing' };
+        }
+        await inviteStaffByEmail(cleanEmail, cleanName, role);
+        return { uid: '', mode: 'invited_existing' };
       }
       throw new Error(`Gagal membuat akun Firebase Auth: ${msg}`);
     }
@@ -941,19 +1013,31 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         batch.delete(doc(db, 'role_invites', cleanEmail));
       }
       await batch.commit();
-      syncRecordToSpreadsheet('admins', 'upsert', {
-        record: {
+
+      const nextAccounts: StaffAccount[] = [
+        ...staffAccounts.filter((s) => s.uid !== newUid),
+        {
           uid: newUid,
           email: cleanEmail,
           name: cleanName,
           role,
           isActive: true,
+          assignedBy: auth.currentUser.uid,
+          createdAt: new Date().toISOString(),
         },
-      }).then(captureSheetMeta);
-      return newUid;
+      ];
+      const nextInvites = roleInvites.filter((inv) => inv.email.toLowerCase() !== cleanEmail);
+      const nextRequests = roleRequests.map((r) =>
+        r.uid === newUid ? { ...r, status: 'Disetujui' as const } : r
+      );
+      syncStaffSheetToSpreadsheet(
+        buildMergedStaffRows(nextAccounts, nextInvites, nextRequests)
+      ).then(captureSheetMeta);
+
+      return { uid: newUid, mode: 'created_auth' };
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `admins/${newUid}`);
-      return newUid;
+      return { uid: newUid, mode: 'created_auth' };
     }
   };
 
@@ -962,17 +1046,32 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       throw new Error('Hanya Admin Sekolah yang berhak mengatur role.');
     }
     const cleanEmail = email.trim().toLowerCase();
+    const cleanName = name.trim().slice(0, 100);
     if (cleanEmail === PRIMARY_ADMIN_EMAIL) {
       throw new Error('Akun Admin Utama sudah memiliki akses admin permanen.');
     }
     try {
       await setDoc(doc(db, 'role_invites', cleanEmail), {
         email: cleanEmail,
-        name: name.trim().slice(0, 100),
+        name: cleanName,
         role,
         createdBy: auth.currentUser.uid,
         createdAt: serverTimestamp(),
       });
+
+      const nextInvites: RoleInvite[] = [
+        ...roleInvites.filter((inv) => inv.email.toLowerCase() !== cleanEmail),
+        {
+          email: cleanEmail,
+          name: cleanName,
+          role,
+          createdBy: auth.currentUser.uid,
+          createdAt: new Date().toISOString(),
+        },
+      ];
+      syncStaffSheetToSpreadsheet(
+        buildMergedStaffRows(staffAccounts, nextInvites, roleRequests)
+      ).then(captureSheetMeta);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `role_invites/${cleanEmail}`);
     }
@@ -998,6 +1097,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       throw new Error('Akun Admin Utama tidak dapat diubah oleh admin lain.');
     }
     const existingAccount = staffAccounts.find((s) => s.uid === cleanUid);
+    const resolvedEmail = existingAccount ? existingAccount.email.toLowerCase() : cleanEmail;
     try {
       const batch = writeBatch(db);
       if (existingAccount) {
@@ -1010,7 +1110,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
       } else {
         batch.set(doc(db, 'admins', cleanUid), {
-          email: cleanEmail,
+          email: resolvedEmail,
           name: cleanName,
           role,
           isActive: true,
@@ -1029,7 +1129,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           });
         } else {
           batch.set(doc(db, 'admin_credentials', cleanUid), {
-            email: existingAccount ? existingAccount.email.toLowerCase() : cleanEmail,
+            email: resolvedEmail,
             initialPassword: initialPassword.trim().slice(0, 128),
             updatedBy: auth.currentUser.uid,
             updatedAt: serverTimestamp(),
@@ -1042,19 +1142,30 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           updatedAt: serverTimestamp(),
         });
       }
-      if (roleInvites.some((inv) => inv.email.toLowerCase() === cleanEmail)) {
-        batch.delete(doc(db, 'role_invites', cleanEmail));
+      if (roleInvites.some((inv) => inv.email.toLowerCase() === resolvedEmail)) {
+        batch.delete(doc(db, 'role_invites', resolvedEmail));
       }
       await batch.commit();
-      syncRecordToSpreadsheet('admins', 'upsert', {
-        record: {
+
+      const nextAccounts: StaffAccount[] = [
+        ...staffAccounts.filter((s) => s.uid !== cleanUid),
+        {
           uid: cleanUid,
-          email: existingAccount ? existingAccount.email.toLowerCase() : cleanEmail,
+          email: resolvedEmail,
           name: cleanName,
           role,
           isActive: true,
+          assignedBy: auth.currentUser.uid,
+          createdAt: existingAccount?.createdAt || new Date().toISOString(),
         },
-      }).then(captureSheetMeta);
+      ];
+      const nextInvites = roleInvites.filter((inv) => inv.email.toLowerCase() !== resolvedEmail);
+      const nextRequests = roleRequests.map((r) =>
+        r.uid === cleanUid ? { ...r, status: 'Disetujui' as const } : r
+      );
+      syncStaffSheetToSpreadsheet(
+        buildMergedStaffRows(nextAccounts, nextInvites, nextRequests)
+      ).then(captureSheetMeta);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `admins/${cleanUid}`);
     }
@@ -1091,20 +1202,14 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     // 2. Jika sandi awal diisi, coba buat akun Firebase Auth sekaligus untuk memperoleh UID otomatis
     if (cleanPass.length >= 6) {
-      try {
-        const createdUid = await createStaffUserByAdmin(cleanName, cleanEmail, cleanPass, params.role);
-        return { mode: 'created_auth', uid: createdUid };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (
-          msg.includes('Provider Email & Password belum aktif') ||
-          msg.includes('sudah terdaftar di Firebase Auth')
-        ) {
-          await inviteStaffByEmail(cleanEmail, cleanName, params.role);
-          return { mode: 'invited_auto_bind' };
-        }
-        throw err;
+      const res = await createStaffUserByAdmin(cleanName, cleanEmail, cleanPass, params.role);
+      if (res.mode === 'created_auth') {
+        return { mode: 'created_auth', uid: res.uid };
       }
+      if (res.mode === 'linked_existing') {
+        return { mode: 'uid_linked', uid: res.uid };
+      }
+      return { mode: 'invited_auto_bind' };
     }
 
     // 3. Jika belum pernah login, simpan undangan email agar UID otomatis tertaut saat login pertama
@@ -1130,24 +1235,22 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       throw new Error('Hanya Admin Utama yang dapat menurunkan atau menonaktifkan Admin lain.');
     }
     try {
+      const cleanName = updates.name.trim().slice(0, 100);
       await updateDoc(doc(db, 'admins', uid), {
-        name: updates.name.trim().slice(0, 100),
+        name: cleanName,
         role: updates.role,
         isActive: updates.isActive,
         assignedBy: auth.currentUser.uid,
         updatedAt: serverTimestamp(),
       });
-      if (target) {
-        syncRecordToSpreadsheet('admins', 'upsert', {
-          record: {
-            uid,
-            email: target.email,
-            name: updates.name.trim().slice(0, 100),
-            role: updates.role,
-            isActive: updates.isActive,
-          },
-        }).then(captureSheetMeta);
-      }
+      const nextAccounts = staffAccounts.map((s) =>
+        s.uid === uid
+          ? { ...s, name: cleanName, role: updates.role, isActive: updates.isActive }
+          : s
+      );
+      syncStaffSheetToSpreadsheet(
+        buildMergedStaffRows(nextAccounts, roleInvites, roleRequests)
+      ).then(captureSheetMeta);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `admins/${uid}`);
     }
@@ -1211,7 +1314,12 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         batch.delete(doc(db, 'role_invites', targetEmail));
       }
       await batch.commit();
-      syncRecordToSpreadsheet('admins', 'delete', { id: uid }).then(captureSheetMeta);
+      const nextAccounts = staffAccounts.filter((s) => s.uid !== uid);
+      const nextInvites = roleInvites.filter((inv) => inv.email.toLowerCase() !== targetEmail);
+      const nextRequests = roleRequests.filter((r) => r.uid !== uid);
+      syncStaffSheetToSpreadsheet(
+        buildMergedStaffRows(nextAccounts, nextInvites, nextRequests)
+      ).then(captureSheetMeta);
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `admins/${uid}`);
     }
@@ -1222,6 +1330,10 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const cleanEmail = email.trim().toLowerCase();
     try {
       await deleteDoc(doc(db, 'role_invites', cleanEmail));
+      const nextInvites = roleInvites.filter((inv) => inv.email.toLowerCase() !== cleanEmail);
+      syncStaffSheetToSpreadsheet(
+        buildMergedStaffRows(staffAccounts, nextInvites, roleRequests)
+      ).then(captureSheetMeta);
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `role_invites/${cleanEmail}`);
     }
@@ -1233,9 +1345,11 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     try {
       const batch = writeBatch(db);
+      const cleanEmail = req.email.trim().toLowerCase();
+      const cleanName = req.name.trim().slice(0, 100);
       const staffData = {
-        email: req.email.trim().toLowerCase(),
-        name: req.name.trim().slice(0, 100),
+        email: cleanEmail,
+        name: cleanName,
         role,
         isActive: true,
         assignedBy: auth.currentUser.uid,
@@ -1250,9 +1364,17 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
-      syncRecordToSpreadsheet('admins', 'upsert', {
-        record: { uid: req.uid, ...staffData },
-      }).then(captureSheetMeta);
+
+      const nextAccounts: StaffAccount[] = [
+        ...staffAccounts.filter((s) => s.uid !== req.uid),
+        { uid: req.uid, ...staffData, createdAt: new Date().toISOString() },
+      ];
+      const nextRequests = roleRequests.map((r) =>
+        r.uid === req.uid ? { ...r, status: 'Disetujui' as const } : r
+      );
+      syncStaffSheetToSpreadsheet(
+        buildMergedStaffRows(nextAccounts, roleInvites, nextRequests)
+      ).then(captureSheetMeta);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `approve_role/${req.uid}`);
     }
@@ -1265,6 +1387,12 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         status: 'Ditolak',
         updatedAt: serverTimestamp(),
       });
+      const nextRequests = roleRequests.map((r) =>
+        r.uid === uid ? { ...r, status: 'Ditolak' as const } : r
+      );
+      syncStaffSheetToSpreadsheet(
+        buildMergedStaffRows(staffAccounts, roleInvites, nextRequests)
+      ).then(captureSheetMeta);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `role_requests/${uid}`);
     }
@@ -1274,6 +1402,10 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!isAdmin) throw new Error('Akses ditolak.');
     try {
       await deleteDoc(doc(db, 'role_requests', uid));
+      const nextRequests = roleRequests.filter((r) => r.uid !== uid);
+      syncStaffSheetToSpreadsheet(
+        buildMergedStaffRows(staffAccounts, roleInvites, nextRequests)
+      ).then(captureSheetMeta);
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `role_requests/${uid}`);
     }
@@ -1405,17 +1537,37 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     setSheetSyncing(true);
     try {
+      const mergedStaff = isAdmin
+        ? buildMergedStaffRows(staffAccounts, roleInvites, roleRequests)
+        : undefined;
       const result = await syncAllToSpreadsheet({
         mouPartners: mouList,
         activityGallery: galleryList,
         publicationProofs: publicationList,
         partnershipInquiries: inquiryList,
-        ...(isAdmin ? { staffAccounts } : {}),
+        ...(mergedStaff ? { staffAccounts: mergedStaff } : {}),
       });
       if (result.ok) {
         captureSheetMeta(result);
       }
       return result;
+    } finally {
+      setSheetSyncing(false);
+    }
+  };
+
+  const syncAllStaffToSpreadsheet = async (): Promise<boolean> => {
+    if (!isAdmin) return false;
+    setSheetSyncing(true);
+    try {
+      const meta = await syncStaffSheetToSpreadsheet(
+        buildMergedStaffRows(staffAccounts, roleInvites, roleRequests)
+      );
+      if (meta) {
+        captureSheetMeta(meta);
+        return true;
+      }
+      return false;
     } finally {
       setSheetSyncing(false);
     }
@@ -1482,6 +1634,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         lastSheetSyncAt,
         sheetSyncing,
         syncDatabaseToSpreadsheet,
+        syncAllStaffToSpreadsheet,
       }}
     >
       {children}

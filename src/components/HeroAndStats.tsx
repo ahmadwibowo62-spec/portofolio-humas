@@ -101,14 +101,14 @@ export const HeroAndStats: React.FC = () => {
           </div>
 
           <div className="lg:col-span-6">
-            <div className="relative h-full min-h-[280px] sm:min-h-[340px] lg:min-h-[380px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900">
+            <div className="relative h-full min-h-[300px] sm:min-h-[360px] lg:max-h-[430px] rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900">
               {!heroImgFailed ? (
                 <img
                   src={HERO_BANNER_IMAGE}
-                  alt="Penandatanganan resmi nota kesepahaman kemitraan sekolah dan industri di aula sekolah"
+                  alt="Halaman lingkungan sekolah pusat kolaborasi dan kemitraan HUMAS"
                   referrerPolicy="no-referrer"
                   onError={() => setHeroImgFailed(true)}
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-cover object-center"
                 />
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center p-8 bg-gradient-to-br from-[#0F172A] to-[#1E3A8A] text-white">
@@ -120,7 +120,7 @@ export const HeroAndStats: React.FC = () => {
               )}
               <div className="absolute inset-x-0 bottom-0 p-5 sm:p-6 bg-gradient-to-t from-slate-950/85 via-slate-950/45 to-transparent">
                 <p className="text-xs font-medium text-sky-300">
-                  Dokumentasi Resmi
+                  Lingkungan Sekolah
                 </p>
                 <p className="text-sm font-medium text-white mt-0.5">
                   Sinergi Kurikulum, Penyerapan Talenta, dan Pengabdian Masyarakat

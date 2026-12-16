@@ -497,12 +497,21 @@ export type SpreadsheetSyncCollection =
   | 'partnership_inquiries'
   | 'admins';
 
+export interface SpreadsheetStaffRowPayload {
+  uid: string;
+  name: string;
+  email: string;
+  role: string;
+  isActive?: boolean;
+  statusLabel?: string;
+}
+
 export interface FullSpreadsheetSyncPayload {
   mouPartners: unknown[];
   activityGallery: unknown[];
   publicationProofs: unknown[];
   partnershipInquiries: unknown[];
-  staffAccounts?: unknown[];
+  staffAccounts?: SpreadsheetStaffRowPayload[];
 }
 
 export interface SpreadsheetSyncResult {
@@ -514,99 +523,185 @@ export interface SpreadsheetSyncResult {
   message: string;
 }
 
+function sanitizeSheetPayload<T>(value: T): T {
+  const seen = new WeakSet<object>();
+  const json = JSON.stringify(value, (_key, val) => {
+    if (val && typeof val === 'object') {
+      if (typeof (val as { toDate?: () => Date }).toDate === 'function') {
+        try {
+          return (val as { toDate: () => Date }).toDate().toISOString();
+        } catch {
+          return '';
+        }
+      }
+      if (seen.has(val)) return undefined;
+      seen.add(val);
+    }
+    return val;
+  });
+  return json ? (JSON.parse(json) as T) : value;
+}
+
+// Antrean sekuensial agar permintaan sinkronisasi ke Apps Script tidak saling berebut LockService
+let sheetSyncQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueSheetSync<T>(task: () => Promise<T>): Promise<T> {
+  const run = sheetSyncQueue.then(task, task);
+  sheetSyncQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function postGasJson(url: string, bodyObj: unknown): Promise<Response> {
+  const payloadStr = JSON.stringify(sanitizeSheetPayload(bodyObj));
+  try {
+    return await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: payloadStr,
+    });
+  } catch (err) {
+    // Satu kali coba ulang singkat bila koneksi jaringan sementara terganggu
+    await new Promise((r) => setTimeout(r, 450));
+    try {
+      return await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: payloadStr,
+      });
+    } catch {
+      throw err;
+    }
+  }
+}
+
 export async function syncAllToSpreadsheet(
   payload: FullSpreadsheetSyncPayload
 ): Promise<SpreadsheetSyncResult> {
-  const gasUrl = getGasWebAppUrl();
-  if (!gasUrl) {
-    return {
-      ok: false,
-      message:
-        'URL Web App Google Apps Script belum diisi. Buka tab Pengaturan & Integrasi terlebih dahulu.',
-    };
-  }
+  return enqueueSheetSync(async () => {
+    const gasUrl = getGasWebAppUrl();
+    if (!gasUrl) {
+      return {
+        ok: false,
+        message:
+          'URL Web App Google Apps Script belum diisi. Buka tab Pengaturan & Integrasi terlebih dahulu.',
+      };
+    }
 
-  const validation = validateGasWebAppUrl(gasUrl);
-  if (!validation.valid) {
-    return {
-      ok: false,
-      message: validation.error || 'URL Web App Google Apps Script tidak valid.',
-    };
-  }
+    const validation = validateGasWebAppUrl(gasUrl);
+    if (!validation.valid) {
+      return {
+        ok: false,
+        message: validation.error || 'URL Web App Google Apps Script tidak valid.',
+      };
+    }
 
-  let response: Response;
-  try {
-    response = await fetch(validation.normalizedUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
+    let response: Response;
+    try {
+      response = await postGasJson(validation.normalizedUrl, {
         action: 'sync_all',
         ...payload,
-      }),
-    });
-  } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : 'Failed to fetch';
-    return {
-      ok: false,
-      message:
-        /failed to fetch|networkerror|load failed/i.test(rawMsg)
-          ? 'Gagal terhubung ke Google Apps Script (blokir CORS / akses belum "Anyone"). Cek pengaturan Web App di script.google.com.'
-          : `Gagal menghubungi endpoint Google Apps Script: ${rawMsg}`,
-    };
-  }
+      });
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : 'Failed to fetch';
+      return {
+        ok: false,
+        message:
+          /failed to fetch|networkerror|load failed/i.test(rawMsg)
+            ? 'Gagal terhubung ke Google Apps Script (blokir CORS / akses belum "Anyone"). Cek pengaturan Web App di script.google.com.'
+            : `Gagal menghubungi endpoint Google Apps Script: ${rawMsg}`,
+      };
+    }
 
-  if (!response.ok) {
-    return {
-      ok: false,
-      message: `Server Google Apps Script mengembalikan status HTTP ${response.status}.`,
-    };
-  }
+    if (!response.ok) {
+      return {
+        ok: false,
+        message: `Server Google Apps Script mengembalikan status HTTP ${response.status}.`,
+      };
+    }
 
-  let json: {
-    status?: string;
-    spreadsheetId?: string;
-    spreadsheetUrl?: string;
-    syncedAt?: string;
-    error?: string;
-  };
-  try {
-    json = await response.json();
-  } catch {
-    return {
-      ok: false,
-      message:
-        'Respons Google Apps Script bukan JSON valid. Pastikan kode Code.gs terbaru sudah di-deploy dengan akses "Anyone".',
+    let json: {
+      status?: string;
+      spreadsheetId?: string;
+      spreadsheetUrl?: string;
+      syncedAt?: string;
+      error?: string;
     };
-  }
+    try {
+      json = await response.json();
+    } catch {
+      return {
+        ok: false,
+        message:
+          'Respons Google Apps Script bukan JSON valid. Pastikan kode Code.gs terbaru sudah di-deploy dengan akses "Anyone".',
+      };
+    }
 
-  if (json.status !== 'success') {
-    const errText = json.error || 'Gagal menyinkronkan data ke Google Spreadsheet.';
-    const isOldScript = /Data Base64 berkas tidak ditemukan/i.test(errText);
+    if (json.status !== 'success') {
+      const errText = json.error || 'Gagal menyinkronkan data ke Google Spreadsheet.';
+      const isOldScript = /Data Base64 berkas tidak ditemukan/i.test(errText);
+      return {
+        ok: false,
+        needsCodeUpdate: isOldScript,
+        message: isOldScript
+          ? 'Endpoint Apps Script Anda masih memakai Code.gs versi lama (belum mendukung Spreadsheet Rekap). Salin ulang Code.gs terbaru di tab Pengaturan & Integrasi, jalankan cekIzinDrive, lalu Deploy -> Manage deployments -> Edit -> Version: New version.'
+          : errText,
+      };
+    }
+
+    const syncedAt = json.syncedAt || new Date().toISOString();
+    if (json.spreadsheetUrl && json.spreadsheetId) {
+      saveStoredSpreadsheetMeta({
+        spreadsheetId: json.spreadsheetId,
+        spreadsheetUrl: json.spreadsheetUrl,
+        lastSyncedAt: syncedAt,
+      });
+    }
+
     return {
-      ok: false,
-      needsCodeUpdate: isOldScript,
-      message: isOldScript
-        ? 'Endpoint Apps Script Anda masih memakai Code.gs versi lama (belum mendukung Spreadsheet Rekap). Salin ulang Code.gs terbaru di tab Pengaturan & Integrasi, jalankan cekIzinDrive, lalu Deploy -> Manage deployments -> Edit -> Version: New version.'
-        : errText,
-    };
-  }
-
-  const syncedAt = json.syncedAt || new Date().toISOString();
-  if (json.spreadsheetUrl && json.spreadsheetId) {
-    saveStoredSpreadsheetMeta({
+      ok: true,
       spreadsheetId: json.spreadsheetId,
       spreadsheetUrl: json.spreadsheetUrl,
-      lastSyncedAt: syncedAt,
-    });
-  }
+      syncedAt,
+      message: 'Seluruh database & sheet 00_REKAP_DASHBOARD berhasil diperbarui di Google Spreadsheet.',
+    };
+  });
+}
 
-  return {
-    ok: true,
-    spreadsheetId: json.spreadsheetId,
-    spreadsheetUrl: json.spreadsheetUrl,
-    syncedAt,
-    message: 'Seluruh database & sheet 00_REKAP_DASHBOARD berhasil diperbarui di Google Spreadsheet.',
-  };
+export async function syncStaffSheetToSpreadsheet(
+  staffRows: SpreadsheetStaffRowPayload[]
+): Promise<SpreadsheetSyncMeta | null> {
+  return enqueueSheetSync(async () => {
+    const gasUrl = getGasWebAppUrl();
+    if (!gasUrl) return null;
+    const validation = validateGasWebAppUrl(gasUrl);
+    if (!validation.valid) return null;
+
+    try {
+      const res = await postGasJson(validation.normalizedUrl, {
+        action: 'sync_staff',
+        staffAccounts: staffRows,
+      });
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        status?: string;
+        spreadsheetId?: string;
+        spreadsheetUrl?: string;
+        syncedAt?: string;
+      };
+      if (json.status === 'success' && json.spreadsheetId && json.spreadsheetUrl) {
+        const meta: SpreadsheetSyncMeta = {
+          spreadsheetId: json.spreadsheetId,
+          spreadsheetUrl: json.spreadsheetUrl,
+          lastSyncedAt: json.syncedAt || new Date().toISOString(),
+        };
+        saveStoredSpreadsheetMeta(meta);
+        return meta;
+      }
+    } catch {
+      // Non-blocking background sync
+    }
+    return null;
+  });
 }
 
 export async function syncRecordToSpreadsheet(
@@ -614,40 +709,39 @@ export async function syncRecordToSpreadsheet(
   operation: 'upsert' | 'delete',
   data: { record?: Record<string, unknown>; id?: string }
 ): Promise<SpreadsheetSyncMeta | null> {
-  const gasUrl = getGasWebAppUrl();
-  if (!gasUrl) return null;
+  return enqueueSheetSync(async () => {
+    const gasUrl = getGasWebAppUrl();
+    if (!gasUrl) return null;
 
-  const validation = validateGasWebAppUrl(gasUrl);
-  if (!validation.valid) return null;
+    const validation = validateGasWebAppUrl(gasUrl);
+    if (!validation.valid) return null;
 
-  try {
-    const res = await fetch(validation.normalizedUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(
+    try {
+      const res = await postGasJson(
+        validation.normalizedUrl,
         operation === 'upsert'
           ? { action: 'upsert_record', collection, record: data.record }
           : { action: 'delete_record', collection, id: data.id }
-      ),
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      status?: string;
-      spreadsheetId?: string;
-      spreadsheetUrl?: string;
-      syncedAt?: string;
-    };
-    if (json.status === 'success' && json.spreadsheetId && json.spreadsheetUrl) {
-      const meta: SpreadsheetSyncMeta = {
-        spreadsheetId: json.spreadsheetId,
-        spreadsheetUrl: json.spreadsheetUrl,
-        lastSyncedAt: json.syncedAt || new Date().toISOString(),
+      );
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        status?: string;
+        spreadsheetId?: string;
+        spreadsheetUrl?: string;
+        syncedAt?: string;
       };
-      saveStoredSpreadsheetMeta(meta);
-      return meta;
+      if (json.status === 'success' && json.spreadsheetId && json.spreadsheetUrl) {
+        const meta: SpreadsheetSyncMeta = {
+          spreadsheetId: json.spreadsheetId,
+          spreadsheetUrl: json.spreadsheetUrl,
+          lastSyncedAt: json.syncedAt || new Date().toISOString(),
+        };
+        saveStoredSpreadsheetMeta(meta);
+        return meta;
+      }
+    } catch {
+      // Non-blocking background sync
     }
-  } catch {
-    // Non-blocking background sync
-  }
-  return null;
+    return null;
+  });
 }

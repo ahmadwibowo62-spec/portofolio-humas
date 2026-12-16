@@ -79,6 +79,9 @@ function doPost(e) {
     if (action === 'sync_all') {
       return handleSyncAll(body);
     }
+    if (action === 'sync_staff') {
+      return handleSyncStaff(body);
+    }
     if (action === 'upsert_record') {
       return handleUpsertRecord(body);
     }
@@ -303,9 +306,12 @@ function handleSyncAll(body) {
 
     if (Array.isArray(body.staffAccounts)) {
       var staffRows = body.staffAccounts.map(function (s) {
+        var statusText = s.statusLabel
+          ? s.statusLabel
+          : (s.isActive === false ? 'Nonaktif' : 'Aktif');
         return [
           s.uid || '', s.name || '', s.email || '', s.role || '',
-          s.isActive === false ? 'Nonaktif' : 'Aktif', nowStr
+          statusText, nowStr
         ];
       });
       replaceSheetRows(ss, SHEETS.STAFF, [
@@ -314,6 +320,7 @@ function handleSyncAll(body) {
     }
 
     buildRekapDashboard(ss, nowStr);
+    SpreadsheetApp.flush();
 
     return jsonResponse({
       status: 'success',
@@ -326,6 +333,40 @@ function handleSyncAll(body) {
         partnershipInquiries: inqRows.length,
         staffAccounts: Array.isArray(body.staffAccounts) ? body.staffAccounts.length : null,
       },
+      syncedAt: nowStr,
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleSyncStaff(body) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var ss = getOrCreateSpreadsheet();
+    ensureAllSheetsStructure(ss);
+    var nowStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Jakarta', 'yyyy-MM-dd HH:mm:ss');
+    var list = Array.isArray(body.staffAccounts) ? body.staffAccounts : [];
+    var staffRows = list.map(function (s) {
+      var statusText = s.statusLabel
+        ? s.statusLabel
+        : (s.isActive === false ? 'Nonaktif' : 'Aktif');
+      return [
+        s.uid || '', s.name || '', s.email || '', s.role || '',
+        statusText, nowStr
+      ];
+    });
+    replaceSheetRows(ss, SHEETS.STAFF, [
+      'UID', 'Nama Staf', 'Email', 'Role', 'Status Akun', 'Diperbarui'
+    ], staffRows);
+    buildRekapDashboard(ss, nowStr);
+    SpreadsheetApp.flush();
+    return jsonResponse({
+      status: 'success',
+      spreadsheetId: ss.getId(),
+      spreadsheetUrl: ss.getUrl(),
+      staffCount: staffRows.length,
       syncedAt: nowStr,
     });
   } finally {
@@ -390,12 +431,15 @@ function mapRecordToRow(collection, r, nowStr) {
     };
   }
   if (collection === 'admins') {
+    var staffStatus = r.statusLabel
+      ? r.statusLabel
+      : (r.isActive === false ? 'Nonaktif' : 'Aktif');
     return {
       sheetName: SHEETS.STAFF,
       headers: ['UID', 'Nama Staf', 'Email', 'Role', 'Status Akun', 'Diperbarui'],
       row: [
         r.uid || r.id || '', r.name || '', r.email || '', r.role || '',
-        r.isActive === false ? 'Nonaktif' : 'Aktif', nowStr
+        staffStatus, nowStr
       ],
     };
   }

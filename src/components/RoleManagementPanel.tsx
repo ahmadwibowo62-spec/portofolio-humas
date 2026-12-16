@@ -2,8 +2,10 @@ import React, { useMemo, useState } from 'react';
 import {
   Check,
   Copy,
+  ExternalLink,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   KeyRound,
   Lock,
   MailPlus,
@@ -45,6 +47,9 @@ export const RoleManagementPanel: React.FC = () => {
     approveRoleRequest,
     rejectRoleRequest,
     deleteRoleRequest,
+    spreadsheetUrl,
+    sheetSyncing,
+    syncAllStaffToSpreadsheet,
   } = useHumas();
 
   const [provisionMode, setProvisionMode] = useState<'create' | 'email' | 'uid'>(
@@ -190,31 +195,53 @@ export const RoleManagementPanel: React.FC = () => {
     setUidInput('');
   };
 
+  const [staffSyncFeedback, setStaffSyncFeedback] = useState<string>('');
+
+  const handleSyncStaffNow = async () => {
+    setStaffSyncFeedback('');
+    const ok = await syncAllStaffToSpreadsheet();
+    setStaffSyncFeedback(
+      ok
+        ? 'Seluruh daftar user (aktif, undangan Google, & permintaan) berhasil disinkronkan ke sheet 05_Daftar_Staf_Role.'
+        : 'Gagal menyinkronkan ke Spreadsheet. Pastikan Code.gs terbaru sudah di-deploy di Pengaturan & Integrasi.'
+    );
+  };
+
   const handleAssignSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
     setSaving(true);
     try {
+      const roleLabel = roleInput === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS';
+      const cleanEmail = emailInput.trim().toLowerCase();
       if (provisionMode === 'create') {
-        const createdUid = await createStaffUserByAdmin(
+        const res = await createStaffUserByAdmin(
           nameInput,
           emailInput,
           passwordInput,
           roleInput
         );
-        setFeedback({
-          type: 'ok',
-          text: `Akun ${nameInput} (${emailInput.trim().toLowerCase()}) berhasil dibuat otomatis dengan UID ${createdUid} dan role ${
-            roleInput === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS'
-          }. Sandi tersimpan pada menu Lihat Sandi.`,
-        });
+        if (res.mode === 'created_auth') {
+          setFeedback({
+            type: 'ok',
+            text: `Akun ${nameInput} (${cleanEmail}) berhasil dibuat otomatis (UID: ${res.uid}) dengan role ${roleLabel} dan tercatat ke Google Spreadsheet. Sandi tersimpan di menu Lihat Sandi.`,
+          });
+        } else if (res.mode === 'linked_existing') {
+          setFeedback({
+            type: 'ok',
+            text: `Akun ${nameInput} (${cleanEmail}) sudah terdaftar sebelumnya dan langsung ditetapkan sebagai ${roleLabel} serta disinkronkan ke Spreadsheet.`,
+          });
+        } else {
+          setFeedback({
+            type: 'ok',
+            text: `Staf ${nameInput} (${cleanEmail}) berhasil ditambahkan sebagai ${roleLabel} & terekam di Google Spreadsheet! Karena proyek Firebase ini memakai Login Google Sekolah, staf langsung masuk menggunakan tombol "Masuk Cepat dengan Google Sekolah" tanpa sandi terpisah.`,
+          });
+        }
       } else if (provisionMode === 'email') {
         await inviteStaffByEmail(emailInput, nameInput, roleInput);
         setFeedback({
           type: 'ok',
-          text: `Undangan role ${roleInput === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS'} untuk ${emailInput
-            .trim()
-            .toLowerCase()} telah disimpan. UID & role aktif otomatis saat login dengan Google/Email terverifikasi.`,
+          text: `Staf ${nameInput} (${cleanEmail}) berhasil ditambahkan dengan role ${roleLabel} dan disinkronkan ke Google Spreadsheet. Staf dapat langsung login dengan Google Sekolah (UID aktif otomatis).`,
         });
       } else {
         const result = await assignStaffAuto({
@@ -224,7 +251,6 @@ export const RoleManagementPanel: React.FC = () => {
           uid: manualUidMode ? uidInput : undefined,
           password: passwordInput,
         });
-        const roleLabel = roleInput === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS';
         if (result.mode === 'uid_linked') {
           setFeedback({
             type: 'ok',
@@ -541,6 +567,20 @@ export const RoleManagementPanel: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                setProvisionMode('email');
+                setFeedback(null);
+              }}
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                provisionMode === 'email'
+                  ? 'bg-white dark:bg-slate-900 text-[#0F172A] dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              Tambah Staf (Login Google)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setProvisionMode('create');
                 setFeedback(null);
               }}
@@ -551,20 +591,6 @@ export const RoleManagementPanel: React.FC = () => {
               }`}
             >
               Buat User &amp; Sandi
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setProvisionMode('email');
-                setFeedback(null);
-              }}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
-                provisionMode === 'email'
-                  ? 'bg-white dark:bg-slate-900 text-[#0F172A] dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              Undang Email Google
             </button>
             <button
               type="button"
@@ -582,6 +608,12 @@ export const RoleManagementPanel: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {provisionMode === 'create' && isGoogleHostedStarterProject && (
+          <div className="mb-4 rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/70 dark:bg-sky-950/30 px-4 py-3 text-xs text-sky-900 dark:text-sky-200 leading-relaxed">
+            <strong>Info Login Praktis:</strong> Pada proyek Firebase bawaan ini, provider sandi terpisah tidak aktif sehingga saat Anda menyimpan user, sistem otomatis mendaftarkannya sebagai akun <strong>Login Google Sekolah</strong> dan langsung merekapnya ke Google Spreadsheet. Staf cukup masuk memakai tombol <strong>Masuk Cepat dengan Google Sekolah</strong>.
+          </div>
+        )}
 
         {provisionMode === 'uid' && knownUidDirectory.length > 0 && (
           <div className="mb-4 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-col sm:flex-row sm:items-center gap-3">
@@ -827,6 +859,26 @@ export const RoleManagementPanel: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={sheetSyncing}
+              onClick={handleSyncStaffNow}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:opacity-90 disabled:opacity-60 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>{sheetSyncing ? 'Menyinkronkan...' : 'Rekap User ke Spreadsheet'}</span>
+            </button>
+            {spreadsheetUrl && (
+              <a
+                href={spreadsheetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0F172A] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                <span>Buka Sheet</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
+            <button
+              type="button"
               onClick={toggleShowAllPasswords}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-[#0F172A] dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
             >
@@ -842,6 +894,12 @@ export const RoleManagementPanel: React.FC = () => {
             </span>
           </div>
         </div>
+
+        {staffSyncFeedback && (
+          <div className="px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs font-medium text-[#0284C7] dark:text-sky-400">
+            {staffSyncFeedback}
+          </div>
+        )}
 
         {/* Search & Role Filter Bar */}
         <div className="px-6 py-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-col sm:flex-row gap-3">
