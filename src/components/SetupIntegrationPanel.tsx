@@ -22,7 +22,7 @@ import {
 import { useHumas } from '../context/HumasContext';
 
 export const SetupIntegrationPanel: React.FC = () => {
-  const { seedSampleDataToFirestore } = useHumas();
+  const { seedSampleDataToFirestore, spreadsheetUrl } = useHumas();
   const [gasUrlInput, setGasUrlInput] = useState(getGasWebAppUrl());
   const [gasConfigured, setGasConfigured] = useState(isGasConfigured());
   const [copiedCode, setCopiedCode] = useState(false);
@@ -255,17 +255,30 @@ VITE_FIREBASE_DATABASE_ID="(default)"`;
               </ol>
             )}
 
-            {testStatus.checkUrl && (
-              <div className="mt-3 ml-6">
-                <a
-                  href={testStatus.checkUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-current/20 font-semibold hover:opacity-85 transition"
-                >
-                  <span>Cek URL di Tab Baru</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+            {(testStatus.checkUrl || spreadsheetUrl) && (
+              <div className="mt-3 ml-6 flex flex-wrap items-center gap-2">
+                {testStatus.checkUrl && (
+                  <a
+                    href={testStatus.checkUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-current/20 font-semibold hover:opacity-85 transition"
+                  >
+                    <span>Cek URL di Tab Baru</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+                {spreadsheetUrl && (
+                  <a
+                    href={spreadsheetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-current/20 font-semibold hover:opacity-85 transition"
+                  >
+                    <span>Buka Google Spreadsheet Rekap</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
               </div>
             )}
           </div>
@@ -277,10 +290,10 @@ VITE_FIREBASE_DATABASE_ID="(default)"`;
         <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
           <div>
             <h3 className="font-display text-lg font-bold text-[#0F172A] dark:text-white">
-              Kode Google Apps Script (`Code.gs`)
+              Kode Google Apps Script (`Code.gs` — Drive &amp; Spreadsheet Rekap)
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Salin skrip berikut ke script.google.com, ganti <code className="font-mono">ROOT_FOLDER_ID</code>, jalankan <code className="font-mono">cekIzinDrive</code> sekali, lalu Deploy sebagai Web App (Execute as: Me, Access: Anyone). Jika akun <code className="font-mono">belajar.id</code> membatasi akses publik, deploy via akun <code className="font-mono">@gmail.com</code> yang diberi akses Editor ke folder Drive sekolah.
+              Salin skrip terbaru ini ke script.google.com, sesuaikan <code className="font-mono">ROOT_FOLDER_ID</code>, jalankan <code className="font-mono">cekIzinDrive</code> sekali (memberi izin Drive + Spreadsheet), lalu Deploy sebagai Web App (<strong>New version</strong>, Execute as: Me, Access: Anyone).
             </p>
           </div>
 

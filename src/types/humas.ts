@@ -130,4 +130,4 @@ export interface RoleRequest {
 }
 
 export type PublicTab = 'mou' | 'galeri' | 'publikasi' | 'ajukan';
-export type AdminTab = 'mou' | 'galeri' | 'publikasi' | 'inbox' | 'roles' | 'integrasi';
+export type AdminTab = 'mou' | 'galeri' | 'publikasi' | 'inbox' | 'rekap' | 'roles' | 'integrasi';

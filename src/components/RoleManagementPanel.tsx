@@ -35,7 +35,7 @@ export const RoleManagementPanel: React.FC = () => {
     roleRequests,
     createStaffUserByAdmin,
     inviteStaffByEmail,
-    assignStaffByUid,
+    assignStaffAuto,
     updateStaffAccount,
     updateStaffCredential,
     deleteStaffCredential,
@@ -55,6 +55,7 @@ export const RoleManagementPanel: React.FC = () => {
   const [passwordInput, setPasswordInput] = useState('');
   const [showCreatePass, setShowCreatePass] = useState(true);
   const [uidInput, setUidInput] = useState('');
+  const [manualUidMode, setManualUidMode] = useState(false);
   const [roleInput, setRoleInput] = useState<StaffRole>('humas');
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
@@ -131,18 +132,81 @@ export const RoleManagementPanel: React.FC = () => {
     setShowCreatePass(true);
   };
 
+  const knownUidDirectory = useMemo(() => {
+    const byEmail = new Map<
+      string,
+      { uid: string; email: string; name: string; source: 'aktif' | 'permintaan' }
+    >();
+    staffAccounts.forEach((acc) => {
+      const cleanEmail = acc.email.trim().toLowerCase();
+      if (cleanEmail && cleanEmail !== PRIMARY_ADMIN_EMAIL) {
+        byEmail.set(cleanEmail, {
+          uid: acc.uid,
+          email: cleanEmail,
+          name: acc.name,
+          source: 'aktif',
+        });
+      }
+    });
+    roleRequests.forEach((req) => {
+      const cleanEmail = req.email.trim().toLowerCase();
+      if (cleanEmail && cleanEmail !== PRIMARY_ADMIN_EMAIL && !byEmail.has(cleanEmail)) {
+        byEmail.set(cleanEmail, {
+          uid: req.uid,
+          email: cleanEmail,
+          name: req.name,
+          source: 'permintaan',
+        });
+      }
+    });
+    return Array.from(byEmail.values());
+  }, [staffAccounts, roleRequests]);
+
+  const autoMatchedEntry = useMemo(() => {
+    const cleanEmail = emailInput.trim().toLowerCase();
+    if (!cleanEmail) return null;
+    return knownUidDirectory.find((item) => item.email === cleanEmail) || null;
+  }, [emailInput, knownUidDirectory]);
+
+  const resolvedAutoUid = manualUidMode
+    ? uidInput.trim()
+    : autoMatchedEntry?.uid || '';
+
+  const handleEmailChange = (val: string) => {
+    setEmailInput(val);
+    const clean = val.trim().toLowerCase();
+    const match = knownUidDirectory.find((item) => item.email === clean);
+    if (match && !nameInput.trim()) {
+      setNameInput(match.name);
+    }
+  };
+
+  const handleQuickPickKnownUser = (selectedEmail: string) => {
+    const match = knownUidDirectory.find((item) => item.email === selectedEmail);
+    if (!match) return;
+    setEmailInput(match.email);
+    setNameInput(match.name);
+    setManualUidMode(false);
+    setUidInput('');
+  };
+
   const handleAssignSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
     setSaving(true);
     try {
       if (provisionMode === 'create') {
-        await createStaffUserByAdmin(nameInput, emailInput, passwordInput, roleInput);
+        const createdUid = await createStaffUserByAdmin(
+          nameInput,
+          emailInput,
+          passwordInput,
+          roleInput
+        );
         setFeedback({
           type: 'ok',
-          text: `Akun ${nameInput} (${emailInput.trim().toLowerCase()}) berhasil dibuat dengan role ${
+          text: `Akun ${nameInput} (${emailInput.trim().toLowerCase()}) berhasil dibuat otomatis dengan UID ${createdUid} dan role ${
             roleInput === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS'
-          }. Sandi tersimpan pada menu Lihat Sandi dan email verifikasi telah dikirim.`,
+          }. Sandi tersimpan pada menu Lihat Sandi.`,
         });
       } else if (provisionMode === 'email') {
         await inviteStaffByEmail(emailInput, nameInput, roleInput);
@@ -150,19 +214,39 @@ export const RoleManagementPanel: React.FC = () => {
           type: 'ok',
           text: `Undangan role ${roleInput === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS'} untuk ${emailInput
             .trim()
-            .toLowerCase()} telah disimpan. Role aktif otomatis saat login dengan Google/Email terverifikasi.`,
+            .toLowerCase()} telah disimpan. UID & role aktif otomatis saat login dengan Google/Email terverifikasi.`,
         });
       } else {
-        await assignStaffByUid(uidInput, emailInput, nameInput, roleInput, passwordInput);
-        setFeedback({
-          type: 'ok',
-          text: `Role ${roleInput === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS'} untuk ${nameInput} berhasil ditetapkan.`,
+        const result = await assignStaffAuto({
+          email: emailInput,
+          name: nameInput,
+          role: roleInput,
+          uid: manualUidMode ? uidInput : undefined,
+          password: passwordInput,
         });
+        const roleLabel = roleInput === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS';
+        if (result.mode === 'uid_linked') {
+          setFeedback({
+            type: 'ok',
+            text: `Role ${roleLabel} untuk ${nameInput} berhasil ditetapkan dengan UID otomatis (${result.uid}).`,
+          });
+        } else if (result.mode === 'created_auth') {
+          setFeedback({
+            type: 'ok',
+            text: `Akun ${nameInput} berhasil dibuat dengan UID otomatis (${result.uid}) dan role ${roleLabel}.`,
+          });
+        } else {
+          setFeedback({
+            type: 'ok',
+            text: `Email ${emailInput.trim().toLowerCase()} belum pernah login sehingga undangan role ${roleLabel} disimpan. Firebase Auth UID akan tertaut otomatis saat staf login pertama kali.`,
+          });
+        }
       }
       setNameInput('');
       setEmailInput('');
       setPasswordInput('');
       setUidInput('');
+      setManualUidMode(false);
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -494,10 +578,30 @@ export const RoleManagementPanel: React.FC = () => {
                   : 'text-slate-600 dark:text-slate-300'
               }`}
             >
-              Via UID Langsung
+              Auto UID / Sinkronisasi
             </button>
           </div>
         </div>
+
+        {provisionMode === 'uid' && knownUidDirectory.length > 0 && (
+          <div className="mb-4 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-col sm:flex-row sm:items-center gap-3">
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+              Isi cepat dari akun terdaftar:
+            </span>
+            <select
+              value={autoMatchedEntry?.email || ''}
+              onChange={(e) => handleQuickPickKnownUser(e.target.value)}
+              className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-[#0F172A] dark:text-slate-100"
+            >
+              <option value="">-- Pilih staf atau pemohon akses (UID otomatis terisi) --</option>
+              {knownUidDirectory.map((item) => (
+                <option key={item.uid} value={item.email}>
+                  {item.name} ({item.email}) — {item.source === 'permintaan' ? 'Permintaan Akses' : 'Terdaftar'}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <form onSubmit={handleAssignSubmit} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           <div>
@@ -525,7 +629,7 @@ export const RoleManagementPanel: React.FC = () => {
               required
               maxLength={150}
               value={emailInput}
-              onChange={(e) => setEmailInput(e.target.value)}
+              onChange={(e) => handleEmailChange(e.target.value)}
               placeholder="humas@sekolah.sch.id"
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
             />
@@ -533,18 +637,45 @@ export const RoleManagementPanel: React.FC = () => {
 
           {provisionMode === 'uid' && (
             <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Firebase Auth UID
-              </label>
-              <input
-                type="text"
-                required
-                maxLength={128}
-                value={uidInput}
-                onChange={(e) => setUidInput(e.target.value)}
-                placeholder="UID dari Firebase Auth"
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono"
-              />
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Firebase Auth UID
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManualUidMode((prev) => !prev);
+                    setUidInput('');
+                  }}
+                  className="text-[11px] font-semibold text-[#0284C7] hover:underline cursor-pointer"
+                >
+                  {manualUidMode ? 'Gunakan Otomatis' : 'Isi Manual'}
+                </button>
+              </div>
+              {manualUidMode ? (
+                <input
+                  type="text"
+                  required
+                  maxLength={128}
+                  value={uidInput}
+                  onChange={(e) => setUidInput(e.target.value)}
+                  placeholder="Tempel UID Firebase Auth"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-mono"
+                />
+              ) : (
+                <div
+                  className={`w-full px-3 py-2 rounded-lg border text-xs font-mono truncate h-[38px] flex items-center ${
+                    resolvedAutoUid
+                      ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400'
+                  }`}
+                  title={resolvedAutoUid || 'UID otomatis terisi dari email atau saat login pertama'}
+                >
+                  {resolvedAutoUid
+                    ? `Auto: ${resolvedAutoUid}`
+                    : 'Otomatis (dari Email / Login Pertama)'}
+                </div>
+              )}
             </div>
           )}
 

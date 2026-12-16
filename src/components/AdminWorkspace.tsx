@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Camera,
   ExternalLink,
+  FileSpreadsheet,
   FileText,
   Inbox,
   LogOut,
@@ -31,6 +32,7 @@ import {
 import { isGasConfigured, uploadFileToDrive } from '../utils/driveUploader';
 import { SetupIntegrationPanel } from './SetupIntegrationPanel';
 import { RoleManagementPanel } from './RoleManagementPanel';
+import { SpreadsheetRecapPanel } from './SpreadsheetRecapPanel';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 
 const PARTNER_CATEGORIES: PartnerCategory[] = [
@@ -376,6 +378,7 @@ export const AdminWorkspace: React.FC<{ onBackToPublic: () => void }> = ({
     { id: 'galeri', label: 'Kelola Galeri', icon: Camera },
     { id: 'publikasi', label: 'Kelola Publikasi', icon: Newspaper },
     { id: 'inbox', label: `Kotak Masuk Mitra (${inquiryList.length})`, icon: Inbox },
+    { id: 'rekap', label: 'Rekap & Spreadsheet', icon: FileSpreadsheet },
     ...(isAdmin
       ? [
           {
@@ -784,10 +787,15 @@ export const AdminWorkspace: React.FC<{ onBackToPublic: () => void }> = ({
         </div>
       )}
 
-      {/* TAB 5: PENGATURAN ROLE (ADMIN ONLY) */}
+      {/* TAB 5: REKAP & GOOGLE SPREADSHEET */}
+      {resolvedTab === 'rekap' && (
+        <SpreadsheetRecapPanel onOpenIntegrasi={() => setActiveTab('integrasi')} />
+      )}
+
+      {/* TAB 6: PENGATURAN ROLE (ADMIN ONLY) */}
       {resolvedTab === 'roles' && isAdmin && <RoleManagementPanel />}
 
-      {/* TAB 6: PENGATURAN & INTEGRASI (ADMIN ONLY) */}
+      {/* TAB 7: PENGATURAN & INTEGRASI (ADMIN ONLY) */}
       {resolvedTab === 'integrasi' && isAdmin && <SetupIntegrationPanel />}
 
       {/* MODAL: TAMBAH / EDIT MOU */}

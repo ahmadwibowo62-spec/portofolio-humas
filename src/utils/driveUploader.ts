@@ -10,15 +10,50 @@ export interface DriveUploadResult {
   simulated?: boolean;
 }
 
+export const DEFAULT_GAS_WEBAPP_URL =
+  'https://script.google.com/macros/s/AKfycbzt6YdZordQrKnKwhNehLVNKc5LqyyAz0EEfzXwwqNc9qwGxPztD3LLjJAAM5Ck2E9zcQ/exec';
+
 const GAS_STORAGE_KEY = 'humasloka_gas_webapp_url';
+const GAS_DISABLED_SENTINEL = '__disabled__';
+const SPREADSHEET_META_KEY = 'humasloka_spreadsheet_meta';
+
+export interface SpreadsheetSyncMeta {
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+  lastSyncedAt: string;
+}
+
+export function getStoredSpreadsheetMeta(): SpreadsheetSyncMeta | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SPREADSHEET_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SpreadsheetSyncMeta;
+    if (parsed && parsed.spreadsheetUrl) return parsed;
+  } catch {
+    // ignore invalid JSON
+  }
+  return null;
+}
+
+export function saveStoredSpreadsheetMeta(meta: SpreadsheetSyncMeta): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SPREADSHEET_META_KEY, JSON.stringify(meta));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export function getGasWebAppUrl(): string {
   const fromEnv = (import.meta.env.VITE_GAS_WEBAPP_URL as string | undefined)?.trim() || '';
   if (fromEnv) return fromEnv;
   if (typeof window !== 'undefined') {
-    return (window.localStorage.getItem(GAS_STORAGE_KEY) || '').trim();
+    const stored = window.localStorage.getItem(GAS_STORAGE_KEY);
+    if (stored === GAS_DISABLED_SENTINEL) return '';
+    if (stored && stored.trim()) return stored.trim();
   }
-  return '';
+  return DEFAULT_GAS_WEBAPP_URL;
 }
 
 export function setCustomGasWebAppUrl(url: string): void {
@@ -27,7 +62,7 @@ export function setCustomGasWebAppUrl(url: string): void {
   if (trimmed) {
     window.localStorage.setItem(GAS_STORAGE_KEY, trimmed);
   } else {
-    window.localStorage.removeItem(GAS_STORAGE_KEY);
+    window.localStorage.setItem(GAS_STORAGE_KEY, GAS_DISABLED_SENTINEL);
   }
 }
 
@@ -54,6 +89,8 @@ export interface GasConnectionTestResult {
   message: string;
   hints: string[];
   service?: string;
+  spreadsheetId?: string;
+  spreadsheetUrl?: string;
 }
 
 const GAS_EXEC_URL_REGEX =
@@ -172,7 +209,12 @@ export async function testGasConnection(rawUrl: string): Promise<GasConnectionTe
     }
 
     const rawText = await res.text();
-    let data: { status?: string; service?: string } | null = null;
+    let data: {
+      status?: string;
+      service?: string;
+      spreadsheetId?: string;
+      spreadsheetUrl?: string;
+    } | null = null;
     try {
       data = JSON.parse(rawText);
     } catch {
@@ -191,13 +233,22 @@ export async function testGasConnection(rawUrl: string): Promise<GasConnectionTe
     }
 
     if (data?.status === 'ready') {
+      if (data.spreadsheetUrl && data.spreadsheetId) {
+        saveStoredSpreadsheetMeta({
+          spreadsheetId: data.spreadsheetId,
+          spreadsheetUrl: data.spreadsheetUrl,
+          lastSyncedAt: getStoredSpreadsheetMeta()?.lastSyncedAt || '',
+        });
+      }
       return {
         ok: true,
         reason: 'ok',
         normalizedUrl: target,
         isWorkspaceScoped: validation.isWorkspaceScoped,
-        service: data.service || 'HumasLoka Google Drive Storage Bridge',
-        message: `Terhubung: ${data.service || 'Google Apps Script Bridge'} siap menerima unggahan.`,
+        service: data.service || 'HumasLoka Google Drive & Spreadsheet Bridge',
+        spreadsheetId: data.spreadsheetId,
+        spreadsheetUrl: data.spreadsheetUrl,
+        message: `Terhubung: ${data.service || 'Google Apps Script Bridge'} siap menerima unggahan & sinkronisasi Spreadsheet.`,
         hints: [],
       };
     }
@@ -437,4 +488,166 @@ export async function deleteDriveFile(fileId: string): Promise<void> {
   } catch (err) {
     console.warn('Gagal menghapus file fisik di Drive (non-blocking):', err);
   }
+}
+
+export type SpreadsheetSyncCollection =
+  | 'mou_partners'
+  | 'activity_gallery'
+  | 'publication_proofs'
+  | 'partnership_inquiries'
+  | 'admins';
+
+export interface FullSpreadsheetSyncPayload {
+  mouPartners: unknown[];
+  activityGallery: unknown[];
+  publicationProofs: unknown[];
+  partnershipInquiries: unknown[];
+  staffAccounts?: unknown[];
+}
+
+export interface SpreadsheetSyncResult {
+  ok: boolean;
+  spreadsheetId?: string;
+  spreadsheetUrl?: string;
+  syncedAt?: string;
+  needsCodeUpdate?: boolean;
+  message: string;
+}
+
+export async function syncAllToSpreadsheet(
+  payload: FullSpreadsheetSyncPayload
+): Promise<SpreadsheetSyncResult> {
+  const gasUrl = getGasWebAppUrl();
+  if (!gasUrl) {
+    return {
+      ok: false,
+      message:
+        'URL Web App Google Apps Script belum diisi. Buka tab Pengaturan & Integrasi terlebih dahulu.',
+    };
+  }
+
+  const validation = validateGasWebAppUrl(gasUrl);
+  if (!validation.valid) {
+    return {
+      ok: false,
+      message: validation.error || 'URL Web App Google Apps Script tidak valid.',
+    };
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(validation.normalizedUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'sync_all',
+        ...payload,
+      }),
+    });
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : 'Failed to fetch';
+    return {
+      ok: false,
+      message:
+        /failed to fetch|networkerror|load failed/i.test(rawMsg)
+          ? 'Gagal terhubung ke Google Apps Script (blokir CORS / akses belum "Anyone"). Cek pengaturan Web App di script.google.com.'
+          : `Gagal menghubungi endpoint Google Apps Script: ${rawMsg}`,
+    };
+  }
+
+  if (!response.ok) {
+    return {
+      ok: false,
+      message: `Server Google Apps Script mengembalikan status HTTP ${response.status}.`,
+    };
+  }
+
+  let json: {
+    status?: string;
+    spreadsheetId?: string;
+    spreadsheetUrl?: string;
+    syncedAt?: string;
+    error?: string;
+  };
+  try {
+    json = await response.json();
+  } catch {
+    return {
+      ok: false,
+      message:
+        'Respons Google Apps Script bukan JSON valid. Pastikan kode Code.gs terbaru sudah di-deploy dengan akses "Anyone".',
+    };
+  }
+
+  if (json.status !== 'success') {
+    const errText = json.error || 'Gagal menyinkronkan data ke Google Spreadsheet.';
+    const isOldScript = /Data Base64 berkas tidak ditemukan/i.test(errText);
+    return {
+      ok: false,
+      needsCodeUpdate: isOldScript,
+      message: isOldScript
+        ? 'Endpoint Apps Script Anda masih memakai Code.gs versi lama (belum mendukung Spreadsheet Rekap). Salin ulang Code.gs terbaru di tab Pengaturan & Integrasi, jalankan cekIzinDrive, lalu Deploy -> Manage deployments -> Edit -> Version: New version.'
+        : errText,
+    };
+  }
+
+  const syncedAt = json.syncedAt || new Date().toISOString();
+  if (json.spreadsheetUrl && json.spreadsheetId) {
+    saveStoredSpreadsheetMeta({
+      spreadsheetId: json.spreadsheetId,
+      spreadsheetUrl: json.spreadsheetUrl,
+      lastSyncedAt: syncedAt,
+    });
+  }
+
+  return {
+    ok: true,
+    spreadsheetId: json.spreadsheetId,
+    spreadsheetUrl: json.spreadsheetUrl,
+    syncedAt,
+    message: 'Seluruh database & sheet 00_REKAP_DASHBOARD berhasil diperbarui di Google Spreadsheet.',
+  };
+}
+
+export async function syncRecordToSpreadsheet(
+  collection: SpreadsheetSyncCollection,
+  operation: 'upsert' | 'delete',
+  data: { record?: Record<string, unknown>; id?: string }
+): Promise<SpreadsheetSyncMeta | null> {
+  const gasUrl = getGasWebAppUrl();
+  if (!gasUrl) return null;
+
+  const validation = validateGasWebAppUrl(gasUrl);
+  if (!validation.valid) return null;
+
+  try {
+    const res = await fetch(validation.normalizedUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(
+        operation === 'upsert'
+          ? { action: 'upsert_record', collection, record: data.record }
+          : { action: 'delete_record', collection, id: data.id }
+      ),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      status?: string;
+      spreadsheetId?: string;
+      spreadsheetUrl?: string;
+      syncedAt?: string;
+    };
+    if (json.status === 'success' && json.spreadsheetId && json.spreadsheetUrl) {
+      const meta: SpreadsheetSyncMeta = {
+        spreadsheetId: json.spreadsheetId,
+        spreadsheetUrl: json.spreadsheetUrl,
+        lastSyncedAt: json.syncedAt || new Date().toISOString(),
+      };
+      saveStoredSpreadsheetMeta(meta);
+      return meta;
+    }
+  } catch {
+    // Non-blocking background sync
+  }
+  return null;
 }
