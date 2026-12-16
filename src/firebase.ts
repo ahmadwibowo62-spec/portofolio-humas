@@ -19,7 +19,7 @@ export const activeFirebaseConfig = hasEnvOverride
       ...firebaseAppletConfig,
       ...envConfig,
       firestoreDatabaseId:
-        import.meta.env.VITE_FIREBASE_DATABASE_ID || firebaseAppletConfig.firestoreDatabaseId,
+        import.meta.env.VITE_FIREBASE_DATABASE_ID || '(default)',
     }
   : firebaseAppletConfig;
 

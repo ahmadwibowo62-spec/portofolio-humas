@@ -64,7 +64,8 @@ interface HumasContextValue {
   user: User | null;
   authReady: boolean;
   staffRole: StaffRole | null;
-  isAdmin: boolean; // True only for role === 'admin'
+  isPrimaryAdmin: boolean; // True only for verified Primary Admin email
+  isAdmin: boolean; // True only for verified active role === 'admin'
   isAuthorizedStaff: boolean; // True for active 'admin' or 'humas'
   isAccountDisabled: boolean;
   needsVerification: boolean;
@@ -138,10 +139,12 @@ interface HumasContextValue {
     updates: { name: string; role: StaffRole; isActive: boolean }
   ) => Promise<void>;
   updateStaffCredential: (uid: string, email: string, initialPassword: string) => Promise<void>;
-  removeStaffAccount: (uid: string) => Promise<void>;
+  deleteStaffCredential: (uid: string) => Promise<void>;
+  removeStaffAccount: (uid: string, email?: string) => Promise<void>;
   revokeRoleInvite: (email: string) => Promise<void>;
   approveRoleRequest: (request: RoleRequest, role: StaffRole) => Promise<void>;
   rejectRoleRequest: (uid: string) => Promise<void>;
+  deleteRoleRequest: (uid: string) => Promise<void>;
 
   seedSampleDataToFirestore: () => Promise<number>;
 }
@@ -203,15 +206,28 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       if (roleSnap.exists()) {
         const data = roleSnap.data() as Omit<StaffAccount, 'uid'>;
+        const recordEmail = (data.email || '').trim().toLowerCase();
         if (normalizedEmail === PRIMARY_ADMIN_EMAIL && firebaseUser.emailVerified) {
           setStaffRole('admin');
           setIsAccountDisabled(false);
           setMyRoleRequest(null);
           return true;
         }
+        if (recordEmail && recordEmail !== normalizedEmail) {
+          setStaffRole(null);
+          setIsAccountDisabled(false);
+          setMyRoleRequest(null);
+          return false;
+        }
         if (data.isActive === false) {
           setStaffRole(null);
           setIsAccountDisabled(true);
+          setMyRoleRequest(null);
+          return false;
+        }
+        if (data.role === 'admin' && !firebaseUser.emailVerified) {
+          setStaffRole(null);
+          setIsAccountDisabled(false);
           setMyRoleRequest(null);
           return false;
         }
@@ -337,9 +353,18 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
         if (snap.exists()) {
           const data = snap.data() as Omit<StaffAccount, 'uid'>;
+          const recordEmail = (data.email || '').trim().toLowerCase();
+          if (recordEmail && recordEmail !== normalizedEmail) {
+            setStaffRole(null);
+            setIsAccountDisabled(false);
+            return;
+          }
           if (data.isActive === false) {
             setStaffRole(null);
             setIsAccountDisabled(true);
+          } else if (data.role === 'admin' && !user.emailVerified) {
+            setStaffRole(null);
+            setIsAccountDisabled(false);
           } else {
             setStaffRole(data.role === 'admin' ? 'admin' : 'humas');
             setIsAccountDisabled(false);
@@ -356,9 +381,23 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return unsubRole;
   }, [authReady, user]);
 
-  const isAdmin = Boolean(user && staffRole === 'admin' && !isAccountDisabled);
+  const currentUserEmail = (
+    user?.email ||
+    user?.providerData?.find((p) => Boolean(p?.email))?.email ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const isPrimaryAdmin = Boolean(
+    user && user.emailVerified && currentUserEmail === PRIMARY_ADMIN_EMAIL
+  );
+  const isAdmin = Boolean(
+    user &&
+      !isAccountDisabled &&
+      (isPrimaryAdmin || (staffRole === 'admin' && user.emailVerified))
+  );
   const isAuthorizedStaff = Boolean(
-    user && (staffRole === 'admin' || staffRole === 'humas') && !isAccountDisabled
+    user && !isAccountDisabled && (isAdmin || staffRole === 'humas')
   );
   const needsVerification = Boolean(
     user && !user.emailVerified && !isAuthorizedStaff && !isAccountDisabled
@@ -884,6 +923,16 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!auth.currentUser || !isAdmin) {
       throw new Error('Hanya Admin Sekolah yang berhak mengubah role.');
     }
+    if (uid === auth.currentUser.uid) {
+      throw new Error('Anda tidak dapat mengubah role atau menonaktifkan akun Anda sendiri.');
+    }
+    const target = staffAccounts.find((s) => s.uid === uid);
+    if (target?.email === PRIMARY_ADMIN_EMAIL) {
+      throw new Error('Akun Admin Utama tidak dapat diubah role atau dinonaktifkan.');
+    }
+    if (target?.role === 'admin' && (updates.role !== 'admin' || !updates.isActive) && !isPrimaryAdmin) {
+      throw new Error('Hanya Admin Utama yang dapat menurunkan atau menonaktifkan Admin lain.');
+    }
     try {
       await updateDoc(doc(db, 'admins', uid), {
         name: updates.name.trim().slice(0, 100),
@@ -920,17 +969,40 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  const removeStaffAccount = async (uid: string) => {
+  const deleteStaffCredential = async (uid: string) => {
     if (!auth.currentUser || !isAdmin) {
-      throw new Error('Hanya Admin Sekolah yang berhak mencabut akses.');
+      throw new Error('Hanya Admin Sekolah yang berhak menghapus catatan sandi.');
+    }
+    try {
+      await deleteDoc(doc(db, 'admin_credentials', uid));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `admin_credentials/${uid}`);
+    }
+  };
+
+  const removeStaffAccount = async (uid: string, email?: string) => {
+    if (!auth.currentUser || !isAdmin) {
+      throw new Error('Hanya Admin Sekolah yang berhak menghapus user.');
     }
     if (uid === auth.currentUser.uid) {
       throw new Error('Anda tidak dapat menghapus akun Anda sendiri.');
+    }
+    const target = staffAccounts.find((s) => s.uid === uid);
+    const targetEmail = (email || target?.email || '').trim().toLowerCase();
+    if (targetEmail === PRIMARY_ADMIN_EMAIL) {
+      throw new Error('Akun Admin Utama dilindungi dan tidak dapat dihapus.');
+    }
+    if (target?.role === 'admin' && !isPrimaryAdmin) {
+      throw new Error('Hanya Admin Utama yang dapat menghapus pengguna dengan role Admin.');
     }
     try {
       const batch = writeBatch(db);
       batch.delete(doc(db, 'admins', uid));
       batch.delete(doc(db, 'admin_credentials', uid));
+      batch.delete(doc(db, 'role_requests', uid));
+      if (targetEmail) {
+        batch.delete(doc(db, 'role_invites', targetEmail));
+      }
       await batch.commit();
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `admins/${uid}`);
@@ -981,6 +1053,15 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `role_requests/${uid}`);
+    }
+  };
+
+  const deleteRoleRequest = async (uid: string) => {
+    if (!isAdmin) throw new Error('Akses ditolak.');
+    try {
+      await deleteDoc(doc(db, 'role_requests', uid));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `role_requests/${uid}`);
     }
   };
 
@@ -1109,6 +1190,7 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         user,
         authReady,
         staffRole,
+        isPrimaryAdmin,
         isAdmin,
         isAuthorizedStaff,
         isAccountDisabled,
@@ -1149,10 +1231,12 @@ export const HumasProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         assignStaffByUid,
         updateStaffAccount,
         updateStaffCredential,
+        deleteStaffCredential,
         removeStaffAccount,
         revokeRoleInvite,
         approveRoleRequest,
         rejectRoleRequest,
+        deleteRoleRequest,
         seedSampleDataToFirestore,
       }}
     >

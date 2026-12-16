@@ -649,28 +649,17 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
           <div className="space-y-5">
             {authMode === 'login' && (
               <>
-                {domainAllowed === false && currentHostname && (
+                {domainAllowed === false && currentHostname && errorKind !== 'unauthorized-domain' && (
                   <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200 space-y-2.5">
                     <p className="font-semibold">
-                      Domain &ldquo;{currentHostname}&rdquo; belum diizinkan untuk login Google
+                      Domain &ldquo;{currentHostname}&rdquo; belum terdaftar di Firebase Auth
                     </p>
                     <p className="text-[11px] leading-relaxed">
                       {isGoogleHostedStarterProject
-                        ? 'Login Google hanya aktif pada URL aplikasi resmi yang terdaftar. Buka aplikasi melalui URL resmi di bawah, atau hubungkan proyek Firebase milik sekolah Anda sendiri.'
-                        : 'Tambahkan domain ini ke Authorized Domains di Firebase Console, atau buka lewat URL resmi aplikasi di bawah.'}
+                        ? `Aplikasi ini masih memakai proyek Firebase bawaan AI Studio yang tidak mengizinkan domain luar (${currentHostname}). Hubungkan proyek Firebase milik Anda sendiri (via AI Studio atau Environment Variables Vercel) lalu tambahkan "${currentHostname}" ke Authorized domains di Firebase Console Anda.`
+                        : `Tambahkan "${currentHostname}" ke Firebase Console → Authentication → Settings → Authorized domains.`}
                     </p>
                     <div className="flex flex-wrap gap-2">
-                      {suggestedPreviewUrl && !suggestedPreviewUrl.includes(currentHostname) && (
-                        <a
-                          href={suggestedPreviewUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold hover:bg-[#0369A1]"
-                        >
-                          <span>Buka URL Resmi Aplikasi</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
                       <button
                         type="button"
                         onClick={copyHostname}
@@ -683,14 +672,27 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                         )}
                         <span>{copiedDomain ? 'Domain Disalin' : 'Salin Domain'}</span>
                       </button>
-                      {!isGoogleHostedStarterProject && activeFirebaseConfig.projectId && (
+                      <a
+                        href={
+                          !isGoogleHostedStarterProject && activeFirebaseConfig.projectId
+                            ? `https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/settings`
+                            : 'https://console.firebase.google.com/'
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-700 text-white text-[11px] font-semibold hover:bg-amber-800"
+                      >
+                        <span>Buka Firebase Console</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      {suggestedPreviewUrl && !suggestedPreviewUrl.includes(currentHostname) && (
                         <a
-                          href={`https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/settings`}
+                          href={suggestedPreviewUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-700 text-white text-[11px] font-semibold hover:bg-amber-800"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0284C7] text-white text-[11px] font-semibold hover:bg-[#0369A1]"
                         >
-                          <span>Authorized Domains</span>
+                          <span>Pratinjau AI Studio</span>
                           <ExternalLink className="w-3 h-3" />
                         </a>
                       )}
@@ -968,28 +970,25 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
 
                 {errorKind === 'unauthorized-domain' && (
                   <div className="pt-2 border-t border-rose-200/80 dark:border-rose-900/60 space-y-2 text-[11px] text-rose-800 dark:text-rose-200">
-                    <p className="font-semibold">Solusi Cepat:</p>
-                    <p className="leading-relaxed">
-                      {isGoogleHostedStarterProject
-                        ? 'Buka aplikasi melalui URL resmi yang sudah terdaftar di bawah (tab baru) agar pop-up login Google berjalan lancar tanpa terblokir domain atau frame pratinjau.'
-                        : 'Tambahkan domain ini ke Firebase Console → Authentication → Settings → Authorized domains, atau buka melalui URL resmi di bawah.'}
-                    </p>
+                    <p className="font-semibold">Cara Mengatasi untuk Domain Ini:</p>
+                    {isGoogleHostedStarterProject ? (
+                      <ol className="list-decimal list-inside space-y-1 leading-relaxed">
+                        <li>
+                          Aplikasi ini masih memakai proyek Firebase bawaan AI Studio yang tidak bisa diedit untuk domain luar (<code className="font-mono">{currentHostname}</code>).
+                        </li>
+                        <li>
+                          Gunakan proyek Firebase milik sekolah Anda sendiri (pasang variabel <code className="font-mono">VITE_FIREBASE_*</code> di Vercel atau hubungkan lewat AI Studio), lalu tambahkan <code className="font-mono">{currentHostname}</code> di <strong>Authentication → Settings → Authorized domains</strong>.
+                        </li>
+                        <li>
+                          Atau coba masuk sementara melalui tombol <strong>Pratinjau AI Studio</strong> di bawah.
+                        </li>
+                      </ol>
+                    ) : (
+                      <p className="leading-relaxed">
+                        Tambahkan <code className="font-mono">{currentHostname}</code> ke Firebase Console → <strong>Authentication</strong> → <strong>Settings</strong> → <strong>Authorized domains</strong>, lalu coba masuk lagi.
+                      </p>
+                    )}
                     <div className="flex flex-wrap gap-2 pt-1">
-                      {(suggestedPreviewUrl || OFFICIAL_APP_URL || typeof window !== 'undefined') && (
-                        <a
-                          href={
-                            suggestedPreviewUrl && !suggestedPreviewUrl.includes(currentHostname)
-                              ? suggestedPreviewUrl
-                              : OFFICIAL_APP_URL || window.location.href
-                          }
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0284C7] text-white font-semibold hover:bg-[#0369A1]"
-                        >
-                          <span>Buka di Tab Baru</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
                       {currentHostname && (
                         <button
                           type="button"
@@ -1004,17 +1003,31 @@ export const AdminLoginModal: React.FC<AdminLoginModalProps> = ({
                           <span>{copiedDomain ? 'Domain Disalin' : 'Salin Domain'}</span>
                         </button>
                       )}
-                      {!isGoogleHostedStarterProject && activeFirebaseConfig.projectId && (
-                        <a
-                          href={`https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/settings`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-700 text-white font-semibold hover:bg-rose-800"
-                        >
-                          <span>Buka Authorized Domains</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
+                      <a
+                        href={
+                          !isGoogleHostedStarterProject && activeFirebaseConfig.projectId
+                            ? `https://console.firebase.google.com/project/${activeFirebaseConfig.projectId}/authentication/settings`
+                            : 'https://console.firebase.google.com/'
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-700 text-white font-semibold hover:bg-rose-800"
+                      >
+                        <span>Buka Firebase Console</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      {(suggestedPreviewUrl || OFFICIAL_APP_URL) &&
+                        !(suggestedPreviewUrl || OFFICIAL_APP_URL).includes(currentHostname) && (
+                          <a
+                            href={suggestedPreviewUrl || OFFICIAL_APP_URL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0284C7] text-white font-semibold hover:bg-[#0369A1]"
+                          >
+                            <span>Pratinjau AI Studio</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
                     </div>
                   </div>
                 )}

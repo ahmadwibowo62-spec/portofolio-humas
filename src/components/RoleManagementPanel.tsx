@@ -1,15 +1,18 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Check,
   Copy,
   Eye,
   EyeOff,
   KeyRound,
+  Lock,
   MailPlus,
   Pencil,
   RefreshCw,
+  Search,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   UserCheck,
   UserCog,
@@ -25,6 +28,7 @@ import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 export const RoleManagementPanel: React.FC = () => {
   const {
     user,
+    isPrimaryAdmin,
     staffAccounts,
     adminCredentials,
     roleInvites,
@@ -34,11 +38,13 @@ export const RoleManagementPanel: React.FC = () => {
     assignStaffByUid,
     updateStaffAccount,
     updateStaffCredential,
+    deleteStaffCredential,
     requestPasswordReset,
     removeStaffAccount,
     revokeRoleInvite,
     approveRoleRequest,
     rejectRoleRequest,
+    deleteRoleRequest,
   } = useHumas();
 
   const [provisionMode, setProvisionMode] = useState<'create' | 'email' | 'uid'>(
@@ -53,11 +59,23 @@ export const RoleManagementPanel: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
 
-  // Per-row password visibility & copy feedback
+  // Filter & Search users
+  const [searchTerm, setSearchTerm] = useState('');
+  const [roleFilter, setRoleFilter] = useState<'all' | StaffRole>('all');
+
+  // Per-row & global password visibility & copy feedback
   const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
+  const [showAllPasswords, setShowAllPasswords] = useState(false);
   const [copiedUid, setCopiedUid] = useState<string | null>(null);
 
-  // Edit User & Password Modal
+  // Dedicated "Lihat Sandi" Modal state
+  const [inspectingAccount, setInspectingAccount] = useState<StaffAccount | null>(null);
+  const [inspectPassVisible, setInspectPassVisible] = useState(true);
+  const [inspectNewPassword, setInspectNewPassword] = useState('');
+  const [inspectMsg, setInspectMsg] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+  const [inspectSaving, setInspectSaving] = useState(false);
+
+  // Edit User & Role Modal
   const [editingAccount, setEditingAccount] = useState<StaffAccount | null>(null);
   const [editName, setEditName] = useState('');
   const [editRole, setEditRole] = useState<StaffRole>('humas');
@@ -68,8 +86,9 @@ export const RoleManagementPanel: React.FC = () => {
 
   // Confirm Delete Dialog
   const [deleteTarget, setDeleteTarget] = useState<{
-    type: 'staff' | 'invite' | 'reject';
+    type: 'staff' | 'invite' | 'reject' | 'delete_request';
     id: string;
+    email?: string;
     label: string;
     description: string;
   } | null>(null);
@@ -77,6 +96,30 @@ export const RoleManagementPanel: React.FC = () => {
   const [deleteError, setDeleteError] = useState('');
 
   const pendingRequests = roleRequests.filter((r) => r.status === 'Menunggu');
+  const processedRequests = roleRequests.filter((r) => r.status !== 'Menunggu');
+
+  const filteredAccounts = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return staffAccounts.filter((acc) => {
+      if (roleFilter !== 'all' && acc.role !== roleFilter) return false;
+      if (!q) return true;
+      return (
+        acc.name.toLowerCase().includes(q) ||
+        acc.email.toLowerCase().includes(q) ||
+        acc.uid.toLowerCase().includes(q)
+      );
+    });
+  }, [staffAccounts, searchTerm, roleFilter]);
+
+  const toggleShowAllPasswords = () => {
+    const next = !showAllPasswords;
+    setShowAllPasswords(next);
+    const updated: Record<string, boolean> = {};
+    staffAccounts.forEach((acc) => {
+      updated[acc.uid] = next;
+    });
+    setVisiblePasswords(updated);
+  };
 
   const generateRandomPassword = () => {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#';
@@ -99,7 +142,7 @@ export const RoleManagementPanel: React.FC = () => {
           type: 'ok',
           text: `Akun ${nameInput} (${emailInput.trim().toLowerCase()}) berhasil dibuat dengan role ${
             roleInput === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS'
-          }. Sandi awal tersimpan di tabel pengguna dan email verifikasi telah dikirim.`,
+          }. Sandi tersimpan pada menu Lihat Sandi dan email verifikasi telah dikirim.`,
         });
       } else if (provisionMode === 'email') {
         await inviteStaffByEmail(emailInput, nameInput, roleInput);
@@ -127,6 +170,59 @@ export const RoleManagementPanel: React.FC = () => {
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openInspectPasswordModal = (acc: StaffAccount) => {
+    setInspectingAccount(acc);
+    setInspectPassVisible(true);
+    setInspectNewPassword(adminCredentials[acc.uid]?.initialPassword || '');
+    setInspectMsg(null);
+  };
+
+  const handleSaveInspectPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inspectingAccount) return;
+    setInspectSaving(true);
+    setInspectMsg(null);
+    try {
+      await updateStaffCredential(
+        inspectingAccount.uid,
+        inspectingAccount.email,
+        inspectNewPassword.trim()
+      );
+      setInspectMsg({
+        type: 'ok',
+        text: 'Catatan sandi awal berhasil diperbarui dan hanya dapat dilihat oleh Admin.',
+      });
+    } catch (err) {
+      setInspectMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal menyimpan catatan sandi.',
+      });
+    } finally {
+      setInspectSaving(false);
+    }
+  };
+
+  const handleClearInspectPassword = async () => {
+    if (!inspectingAccount) return;
+    setInspectSaving(true);
+    setInspectMsg(null);
+    try {
+      await deleteStaffCredential(inspectingAccount.uid);
+      setInspectNewPassword('');
+      setInspectMsg({
+        type: 'ok',
+        text: 'Catatan sandi awal telah dihapus dari arsip Admin.',
+      });
+    } catch (err) {
+      setInspectMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Gagal menghapus catatan sandi.',
+      });
+    } finally {
+      setInspectSaving(false);
     }
   };
 
@@ -165,20 +261,40 @@ export const RoleManagementPanel: React.FC = () => {
     }
   };
 
-  const handleSendResetForUser = async (email: string) => {
-    setEditMsg('');
+  const handleSendResetForUser = async (email: string, inInspectModal = false) => {
+    if (inInspectModal) {
+      setInspectMsg(null);
+    } else {
+      setEditMsg('');
+    }
     try {
       await requestPasswordReset(email);
-      setEditMsg(`Tautan ubah sandi resmi telah dikirim ke ${email}.`);
+      if (inInspectModal) {
+        setInspectMsg({
+          type: 'ok',
+          text: `Tautan ubah kata sandi resmi telah dikirim ke ${email}.`,
+        });
+      } else {
+        setEditMsg(`Tautan ubah sandi resmi telah dikirim ke ${email}.`);
+      }
     } catch (err) {
-      setEditMsg(err instanceof Error ? err.message : 'Gagal mengirim email reset sandi.');
+      const text = err instanceof Error ? err.message : 'Gagal mengirim email reset sandi.';
+      if (inInspectModal) {
+        setInspectMsg({ type: 'error', text });
+      } else {
+        setEditMsg(text);
+      }
     }
   };
 
-  const handleCopyCredentials = async (acc: StaffAccount, pass: string) => {
-    const text = `Portal HumasLoka\nNama: ${acc.name}\nEmail: ${acc.email}\nRole: ${
-      acc.role === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS'
-    }\nSandi Awal: ${pass}`;
+  const handleCopyCredentials = async (acc: StaffAccount, pass?: string) => {
+    const text = pass
+      ? `Portal HumasLoka\nNama: ${acc.name}\nEmail: ${acc.email}\nRole: ${
+          acc.role === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS'
+        }\nSandi Awal: ${pass}`
+      : `Portal HumasLoka\nNama: ${acc.name}\nEmail: ${acc.email}\nRole: ${
+          acc.role === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS'
+        }\nMetode Masuk: Akun Google Sekolah`;
     await navigator.clipboard.writeText(text);
     setCopiedUid(acc.uid);
     setTimeout(() => setCopiedUid(null), 2000);
@@ -190,11 +306,13 @@ export const RoleManagementPanel: React.FC = () => {
     setDeleteError('');
     try {
       if (deleteTarget.type === 'staff') {
-        await removeStaffAccount(deleteTarget.id);
+        await removeStaffAccount(deleteTarget.id, deleteTarget.email);
       } else if (deleteTarget.type === 'invite') {
         await revokeRoleInvite(deleteTarget.id);
-      } else {
+      } else if (deleteTarget.type === 'reject') {
         await rejectRoleRequest(deleteTarget.id);
+      } else {
+        await deleteRoleRequest(deleteTarget.id);
       }
       setDeleteTarget(null);
     } catch (err) {
@@ -206,7 +324,27 @@ export const RoleManagementPanel: React.FC = () => {
 
   return (
     <div className="space-y-8">
-      {/* 1. Ringkasan Matriks Role */}
+      {/* 1. Ringkasan Keamanan & Matriks Role */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-sky-50/50 dark:bg-sky-950/20 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-9 h-9 rounded-xl bg-sky-100 dark:bg-sky-900/50 text-[#0284C7] dark:text-sky-400 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-sm font-bold text-[#0F172A] dark:text-white">
+              Proteksi Role Admin &amp; Isolasi Kredensial Aktif
+            </p>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+              Setiap role divalidasi oleh aturan keamanan database berdasarkan kecocokan UID dan email terverifikasi. Akun Admin Utama dilindungi permanen, menonaktifkan/menghapus user langsung memutus akses di server, dan arsip sandi hanya dapat dibuka oleh Admin aktif.
+            </p>
+          </div>
+        </div>
+        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0F172A] dark:text-slate-200 shrink-0">
+          <Lock className="w-3.5 h-3.5 text-[#0284C7]" />
+          <span>{isPrimaryAdmin ? 'Mode Admin Utama' : 'Mode Admin Terverifikasi'}</span>
+        </span>
+      </div>
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
           <div className="flex items-center gap-2 text-[#0F172A] dark:text-white font-display font-bold text-base">
@@ -214,7 +352,7 @@ export const RoleManagementPanel: React.FC = () => {
             <span>Admin Sekolah (`admin`)</span>
           </div>
           <p className="mt-2 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            Mengelola seluruh user, menetapkan dan mencabut role HUMAS/Admin, melihat catatan sandi awal staf, menyetujui permintaan akses, serta mengatur integrasi Google Drive.
+            Mengelola seluruh user, menetapkan dan mencabut role HUMAS/Admin, mengakses menu Lihat Sandi &amp; Hapus User, menyetujui permintaan akses, serta mengatur integrasi Google Drive.
           </p>
         </div>
 
@@ -224,7 +362,7 @@ export const RoleManagementPanel: React.FC = () => {
             <span>Staf HUMAS Sekolah (`humas`)</span>
           </div>
           <p className="mt-2 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            Mengelola dokumen MoU, galeri dokumentasi, bukti publikasi media, dan kotak masuk mitra sesuai role yang ditetapkan Admin, tanpa akses ke Pengaturan User &amp; Role.
+            Mengelola dokumen MoU, galeri dokumentasi, bukti publikasi media, dan kotak masuk mitra sesuai role aktif, tanpa akses ke Pengaturan User, menu Lihat Sandi, atau Penghapusan User.
           </p>
         </div>
       </div>
@@ -528,9 +666,10 @@ export const RoleManagementPanel: React.FC = () => {
                         description: `Undangan role ${inv.role} untuk ${inv.name} akan dibatalkan.`,
                       });
                     }}
-                    className="text-rose-600 hover:underline shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-rose-600 hover:underline shrink-0 cursor-pointer font-semibold"
                   >
-                    Batalkan
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Hapus Undangan</span>
                   </button>
                 </div>
               ))}
@@ -539,187 +678,477 @@ export const RoleManagementPanel: React.FC = () => {
         )}
       </div>
 
-      {/* 4. Daftar Akun Terdaftar, Sandi Terlihat Admin, & Kontrol Role */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <UserCog className="w-4 h-4 text-[#0284C7]" />
+      {/* 4. Daftar Akun Terdaftar, Menu Lihat Sandi, & Aksi Hapus User */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <UserCog className="w-5 h-5 text-[#0284C7] shrink-0" />
             <div>
               <h3 className="font-display text-base font-bold text-[#0F172A] dark:text-white">
-                Daftar User &amp; Sandi Awal (Khusus Admin)
+                Daftar Pengguna, Menu Lihat Sandi &amp; Hapus User
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Hanya Admin Sekolah yang dapat melihat, menyalin, mengubah role, atau menghapus akun pengguna.
+                Kelola hak akses Admin/HUMAS, lihat atau catat sandi awal staf, serta hapus akses user yang tidak aktif.
               </p>
             </div>
           </div>
-          <span className="text-xs font-mono tabular-nums text-slate-500">
-            {staffAccounts.length} akun
-          </span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleShowAllPasswords}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-[#0F172A] dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+            >
+              {showAllPasswords ? (
+                <EyeOff className="w-3.5 h-3.5 text-[#0284C7]" />
+              ) : (
+                <Eye className="w-3.5 h-3.5 text-[#0284C7]" />
+              )}
+              <span>{showAllPasswords ? 'Sembunyikan Semua Sandi' : 'Lihat Semua Sandi'}</span>
+            </button>
+            <span className="text-xs font-mono tabular-nums text-slate-500 px-2">
+              {filteredAccounts.length} / {staffAccounts.length} user
+            </span>
+          </div>
         </div>
 
-        <table className="w-full text-left text-sm">
-          <thead className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-            <tr>
-              <th className="px-5 py-3.5 font-semibold">Nama &amp; Email</th>
-              <th className="px-5 py-3.5 font-semibold">Sandi Awal (Admin)</th>
-              <th className="px-5 py-3.5 font-semibold">Role</th>
-              <th className="px-5 py-3.5 font-semibold">Status</th>
-              <th className="px-5 py-3.5 font-semibold text-right">Aksi</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {staffAccounts.map((acc) => {
-              const isRootAdmin = acc.email === PRIMARY_ADMIN_EMAIL;
-              const isSelf = acc.uid === user?.uid;
-              const cred = adminCredentials[acc.uid];
-              const isShown = Boolean(visiblePasswords[acc.uid]);
+        {/* Search & Role Filter Bar */}
+        <div className="px-6 py-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-col sm:flex-row gap-3">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Cari nama, email, atau UID pengguna..."
+              className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-[#0F172A] dark:text-white"
+            />
+          </div>
+          <select
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value as 'all' | StaffRole)}
+            aria-label="Filter role pengguna"
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-[#0F172A] dark:text-white"
+          >
+            <option value="all">Semua Role</option>
+            <option value="admin">Admin Sekolah (admin)</option>
+            <option value="humas">Staf HUMAS (humas)</option>
+          </select>
+        </div>
 
-              return (
-                <tr key={acc.uid} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                  <td className="px-5 py-4">
-                    <p className="font-semibold text-[#0F172A] dark:text-white">
-                      {acc.name} {isRootAdmin && '(Admin Utama)'}
-                    </p>
-                    <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                      {acc.email}
-                    </p>
-                  </td>
-
-                  <td className="px-5 py-4">
-                    {cred?.initialPassword ? (
-                      <div className="flex items-center gap-2">
-                        <code className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 text-xs font-mono text-[#0F172A] dark:text-slate-100">
-                          {isShown ? cred.initialPassword : '••••••••'}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setVisiblePasswords((prev) => ({
-                              ...prev,
-                              [acc.uid]: !prev[acc.uid],
-                            }))
-                          }
-                          aria-label={isShown ? 'Sembunyikan sandi' : 'Lihat sandi'}
-                          className="p-1 rounded text-slate-500 hover:text-[#0284C7] cursor-pointer"
-                        >
-                          {isShown ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyCredentials(acc, cred.initialPassword)}
-                          aria-label={`Salin kredensial ${acc.email}`}
-                          className="p-1 rounded text-slate-500 hover:text-[#0284C7] cursor-pointer"
-                        >
-                          {copiedUid === acc.uid ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                        </button>
-                      </div>
-                    ) : (
-                      <span className="text-xs text-slate-400">
-                        Login Google / belum dicatat
-                      </span>
-                    )}
-                  </td>
-
-                  <td className="px-5 py-4">
-                    <select
-                      value={acc.role}
-                      disabled={isRootAdmin || isSelf}
-                      aria-label={`Ubah role untuk ${acc.email}`}
-                      onChange={(e) =>
-                        updateStaffAccount(acc.uid, {
-                          name: acc.name,
-                          role: e.target.value as StaffRole,
-                          isActive: acc.isActive,
-                        })
-                      }
-                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold disabled:opacity-60 cursor-pointer"
-                    >
-                      <option value="humas">Staf HUMAS (humas)</option>
-                      <option value="admin">Admin Sekolah (admin)</option>
-                    </select>
-                  </td>
-
-                  <td className="px-5 py-4">
-                    <button
-                      type="button"
-                      disabled={isRootAdmin || isSelf}
-                      onClick={() =>
-                        updateStaffAccount(acc.uid, {
-                          name: acc.name,
-                          role: acc.role,
-                          isActive: !acc.isActive,
-                        })
-                      }
-                      className={`inline-flex items-center gap-1.5 text-xs font-semibold disabled:opacity-60 cursor-pointer ${
-                        acc.isActive
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      {acc.isActive ? (
-                        <>
-                          <UserCheck className="w-3.5 h-3.5" />
-                          <span>Aktif</span>
-                        </>
-                      ) : (
-                        <>
-                          <UserX className="w-3.5 h-3.5" />
-                          <span>Nonaktif</span>
-                        </>
-                      )}
-                    </button>
-                  </td>
-
-                  <td className="px-5 py-4 text-right">
-                    {isRootAdmin || isSelf ? (
-                      <span className="inline-flex items-center gap-1 text-xs text-slate-400">
-                        <ShieldAlert className="w-3.5 h-3.5" />
-                        <span>Terlindungi</span>
-                      </span>
-                    ) : (
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(acc)}
-                          aria-label={`Ubah user ${acc.name}`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0284C7] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                          <span>Edit</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDeleteError('');
-                            setDeleteTarget({
-                              type: 'staff',
-                              id: acc.uid,
-                              label: `${acc.name} (${acc.email})`,
-                              description:
-                                'Akun akan langsung kehilangan akses masuk ke Portal Admin/HUMAS dan catatan sandinya akan dihapus.',
-                            });
-                          }}
-                          aria-label={`Hapus user ${acc.email}`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Hapus</span>
-                        </button>
-                      </div>
-                    )}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+              <tr>
+                <th className="px-5 py-3.5 font-semibold">Nama &amp; Email</th>
+                <th className="px-5 py-3.5 font-semibold">Menu Lihat Sandi</th>
+                <th className="px-5 py-3.5 font-semibold">Role</th>
+                <th className="px-5 py-3.5 font-semibold">Status</th>
+                <th className="px-5 py-3.5 font-semibold text-right">Aksi User</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {filteredAccounts.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-5 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                    Tidak ada pengguna yang cocok dengan filter pencarian.
                   </td>
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
+              ) : (
+                filteredAccounts.map((acc) => {
+                  const isRootAdmin = acc.email === PRIMARY_ADMIN_EMAIL;
+                  const isSelf = acc.uid === user?.uid;
+                  const isPeerAdminLocked = acc.role === 'admin' && !isPrimaryAdmin;
+                  const canManageTarget = !isRootAdmin && !isSelf && !isPeerAdminLocked;
+                  const cred = adminCredentials[acc.uid];
+                  const isShown = Boolean(visiblePasswords[acc.uid]);
+
+                  return (
+                    <tr key={acc.uid} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="px-5 py-4">
+                        <p className="font-semibold text-[#0F172A] dark:text-white">
+                          {acc.name} {isRootAdmin && '(Admin Utama)'} {isSelf && !isRootAdmin && '(Anda)'}
+                        </p>
+                        <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                          {acc.email}
+                        </p>
+                      </td>
+
+                      <td className="px-5 py-4">
+                        {cred?.initialPassword ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <code className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 text-xs font-mono text-[#0F172A] dark:text-slate-100">
+                              {isShown ? cred.initialPassword : '••••••••'}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setVisiblePasswords((prev) => ({
+                                  ...prev,
+                                  [acc.uid]: !prev[acc.uid],
+                                }))
+                              }
+                              aria-label={isShown ? 'Sembunyikan sandi' : 'Lihat sandi'}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0284C7] hover:text-[#0284C7] cursor-pointer"
+                            >
+                              {isShown ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                              <span>{isShown ? 'Tutup' : 'Lihat Sandi'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCredentials(acc, cred.initialPassword)}
+                              aria-label={`Salin kredensial ${acc.email}`}
+                              className="p-1.5 rounded-md text-slate-500 hover:text-[#0284C7] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              {copiedUid === acc.uid ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openInspectPasswordModal(acc)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:border-[#0284C7] hover:text-[#0284C7] cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Lihat Sandi / Catat</span>
+                          </button>
+                        )}
+                      </td>
+
+                      <td className="px-5 py-4">
+                        <select
+                          value={acc.role}
+                          disabled={!canManageTarget}
+                          aria-label={`Ubah role untuk ${acc.email}`}
+                          onChange={(e) =>
+                            updateStaffAccount(acc.uid, {
+                              name: acc.name,
+                              role: e.target.value as StaffRole,
+                              isActive: acc.isActive,
+                            })
+                          }
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold disabled:opacity-60 cursor-pointer"
+                        >
+                          <option value="humas">Staf HUMAS (humas)</option>
+                          <option value="admin">Admin Sekolah (admin)</option>
+                        </select>
+                      </td>
+
+                      <td className="px-5 py-4">
+                        <button
+                          type="button"
+                          disabled={!canManageTarget}
+                          onClick={() =>
+                            updateStaffAccount(acc.uid, {
+                              name: acc.name,
+                              role: acc.role,
+                              isActive: !acc.isActive,
+                            })
+                          }
+                          className={`inline-flex items-center gap-1.5 text-xs font-semibold disabled:opacity-60 cursor-pointer ${
+                            acc.isActive
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {acc.isActive ? (
+                            <>
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>Aktif</span>
+                            </>
+                          ) : (
+                            <>
+                              <UserX className="w-3.5 h-3.5" />
+                              <span>Nonaktif</span>
+                            </>
+                          )}
+                        </button>
+                      </td>
+
+                      <td className="px-5 py-4 text-right">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openInspectPasswordModal(acc)}
+                            aria-label={`Lihat sandi ${acc.name}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0284C7] hover:text-[#0284C7] cursor-pointer"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span>Lihat Sandi</span>
+                          </button>
+
+                          {!canManageTarget ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 text-xs text-slate-400">
+                              <ShieldAlert className="w-3.5 h-3.5" />
+                              <span>{isPeerAdminLocked ? 'Khusus Admin Utama' : 'Terlindungi'}</span>
+                            </span>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(acc)}
+                                aria-label={`Ubah user ${acc.name}`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-[#0284C7] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>Edit</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeleteError('');
+                                  setDeleteTarget({
+                                    type: 'staff',
+                                    id: acc.uid,
+                                    email: acc.email,
+                                    label: `${acc.name} (${acc.email})`,
+                                    description:
+                                      'Akun akan langsung kehilangan seluruh akses Portal Admin/HUMAS dan catatan sandi serta undangannya akan dihapus permanen.',
+                                  });
+                                }}
+                                aria-label={`Hapus user ${acc.email}`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/60 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Hapus User</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
+
+      {/* 5. Riwayat Permintaan Akses (Disetujui / Ditolak) agar Admin dapat membersihkan data */}
+      {processedRequests.length > 0 && (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
+          <div className="flex items-center justify-between gap-4 mb-4">
+            <h3 className="font-display text-sm font-bold text-[#0F172A] dark:text-white">
+              Riwayat Permintaan Akses ({processedRequests.length})
+            </h3>
+          </div>
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {processedRequests.map((req) => (
+              <div
+                key={req.uid}
+                className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <div>
+                  <span className="font-semibold text-[#0F172A] dark:text-white">{req.name}</span>{' '}
+                  · <span className="font-mono text-slate-500">{req.email}</span> ·{' '}
+                  <span
+                    className={`font-semibold ${
+                      req.status === 'Disetujui'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {req.status}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteError('');
+                    setDeleteTarget({
+                      type: 'delete_request',
+                      id: req.uid,
+                      label: `${req.name} (${req.email})`,
+                      description: 'Riwayat permintaan akses ini akan dihapus dari daftar Admin.',
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 text-rose-600 hover:underline font-semibold cursor-pointer self-start sm:self-auto"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Hapus Riwayat</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL MENU LIHAT SANDI & DETAIL KREDENSIAL */}
+      {inspectingAccount && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu Lihat Sandi Pengguna"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          onClick={() => !inspectSaving && setInspectingAccount(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-2xl space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-900/60 flex items-center justify-center text-[#0284C7] dark:text-sky-400 shrink-0">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-base font-bold text-[#0F172A] dark:text-white">
+                    Menu Lihat Sandi Pengguna
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Hanya dapat diakses oleh Admin Sekolah aktif.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={inspectSaving}
+                onClick={() => setInspectingAccount(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-2 text-xs">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Nama Pengguna</span>
+                <span className="font-semibold text-[#0F172A] dark:text-white text-right">
+                  {inspectingAccount.name}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Email Login</span>
+                <span className="font-mono text-[#0F172A] dark:text-white text-right">
+                  {inspectingAccount.email}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Role &amp; Status</span>
+                <span className="font-semibold text-[#0284C7] dark:text-sky-400 text-right">
+                  {inspectingAccount.role === 'admin' ? 'Admin Sekolah' : 'Staf HUMAS'} ·{' '}
+                  {inspectingAccount.isActive ? 'Aktif' : 'Nonaktif'}
+                </span>
+              </div>
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
+                <span className="text-slate-500 block mb-1.5">Sandi Awal Tercatat</span>
+                {adminCredentials[inspectingAccount.uid]?.initialPassword ? (
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                    <code className="font-mono text-sm font-semibold text-[#0F172A] dark:text-white select-all">
+                      {inspectPassVisible
+                        ? adminCredentials[inspectingAccount.uid].initialPassword
+                        : '••••••••••••'}
+                    </code>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setInspectPassVisible((v) => !v)}
+                        className="p-1.5 rounded text-slate-500 hover:text-[#0284C7] cursor-pointer"
+                        aria-label="Tampilkan atau sembunyikan sandi"
+                      >
+                        {inspectPassVisible ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyCredentials(
+                            inspectingAccount,
+                            adminCredentials[inspectingAccount.uid].initialPassword
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#0284C7] text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        {copiedUid === inspectingAccount.uid ? (
+                          <Check className="w-3 h-3" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedUid === inspectingAccount.uid ? 'Tersalin' : 'Salin'}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Belum ada catatan sandi lokal (pengguna masuk via Google Sekolah atau belum dicatat).
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveInspectPassword} className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Simpan / Perbarui Catatan Sandi Awal (Min. 6 Karakter)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    required
+                    minLength={6}
+                    maxLength={128}
+                    value={inspectNewPassword}
+                    onChange={(e) => setInspectNewPassword(e.target.value)}
+                    placeholder="Masukkan catatan sandi awal"
+                    className="flex-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono"
+                  />
+                  <button
+                    type="submit"
+                    disabled={inspectSaving}
+                    className="px-3.5 py-2 rounded-lg bg-[#0F172A] dark:bg-[#0284C7] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {inspectSaving ? 'Menyimpan...' : 'Simpan'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleSendResetForUser(inspectingAccount.email, true)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0284C7] hover:underline cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Kirim Email Reset Sandi</span>
+                </button>
+
+                {adminCredentials[inspectingAccount.uid]?.initialPassword && (
+                  <button
+                    type="button"
+                    disabled={inspectSaving}
+                    onClick={handleClearInspectPassword}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-rose-600 hover:underline cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Hapus Catatan Sandi</span>
+                  </button>
+                )}
+              </div>
+            </form>
+
+            {inspectMsg && (
+              <p
+                className={`text-xs font-medium ${
+                  inspectMsg.type === 'error'
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-emerald-600 dark:text-emerald-400'
+                }`}
+              >
+                {inspectMsg.text}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* MODAL EDIT USER & CATATAN SANDI */}
       {editingAccount && (
@@ -838,22 +1267,28 @@ export const RoleManagementPanel: React.FC = () => {
         </div>
       )}
 
-      {/* KONFIRMASI HAPUS USER / UNDANGAN / PENOLAKAN */}
+      {/* KONFIRMASI HAPUS USER / UNDANGAN / PENOLAKAN / RIWAYAT */}
       <ConfirmDeleteModal
         isOpen={Boolean(deleteTarget)}
         title={
           deleteTarget?.type === 'staff'
-            ? 'Hapus Akses User'
+            ? 'Hapus User Secara Permanen?'
             : deleteTarget?.type === 'invite'
-              ? 'Batalkan Undangan Role'
-              : 'Tolak Permintaan Akses'
+              ? 'Batalkan & Hapus Undangan Role?'
+              : deleteTarget?.type === 'delete_request'
+                ? 'Hapus Riwayat Permintaan Akses?'
+                : 'Tolak Permintaan Akses?'
         }
         itemName={deleteTarget?.label || ''}
         description={deleteTarget?.description}
         loading={deleting}
         error={deleteError}
         confirmLabel={
-          deleteTarget?.type === 'reject' ? 'Ya, Tolak' : 'Ya, Hapus'
+          deleteTarget?.type === 'reject'
+            ? 'Ya, Tolak'
+            : deleteTarget?.type === 'staff'
+              ? 'Ya, Hapus User'
+              : 'Ya, Hapus'
         }
         onConfirm={executeConfirmDelete}
         onCancel={() => !deleting && setDeleteTarget(null)}

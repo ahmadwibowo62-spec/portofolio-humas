@@ -29,9 +29,14 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function hasVerifiedTokenEmail() {
+      return isSignedIn() &&
+        ('email' in request.auth.token) &&
+        request.auth.token.email is string;
+    }
+
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true &&
-        ('email' in request.auth.token) && request.auth.token.email is string;
+      return hasVerifiedTokenEmail() && request.auth.token.email_verified == true;
     }
 
     function isPrimaryAdmin() {
@@ -48,19 +53,22 @@ service cloud.firestore {
 
     function isSuperAdmin() {
       return isPrimaryAdmin() || (
-        isSignedIn() &&
+        isVerifiedUser() &&
         hasRoleDoc() &&
         getRoleDoc().isActive == true &&
-        getRoleDoc().role == 'admin'
+        getRoleDoc().role == 'admin' &&
+        getRoleDoc().email == request.auth.token.email.lower()
       );
     }
 
     function isAuthorizedStaff() {
       return isPrimaryAdmin() || (
-        isSignedIn() &&
+        hasVerifiedTokenEmail() &&
         hasRoleDoc() &&
         getRoleDoc().isActive == true &&
-        getRoleDoc().role in ['admin', 'humas']
+        getRoleDoc().role in ['admin', 'humas'] &&
+        getRoleDoc().email == request.auth.token.email.lower() &&
+        (getRoleDoc().role == 'humas' || request.auth.token.email_verified == true)
       );
     }
 
@@ -319,22 +327,31 @@ service cloud.firestore {
       allow delete: if isAuthorizedStaff() && isValidId(inquiryId);
     }
 
-    // 5. Role Assignments Directory (Managed Strictly by Admin Sekolah)
+    // 5. Role Assignments Directory (Managed Strictly by Verified Admin Sekolah)
     match /admins/{adminUid} {
-      allow get: if isValidId(adminUid) && ((isSignedIn() && request.auth.uid == adminUid) || isSuperAdmin());
+      allow get: if isValidId(adminUid) && (
+        (hasVerifiedTokenEmail() && request.auth.uid == adminUid && existing().email == request.auth.token.email.lower()) ||
+        isSuperAdmin()
+      );
       allow list: if isSuperAdmin();
       allow create: if isValidId(adminUid) &&
         isValidAdminUser(incoming()) &&
+        incoming().email == incoming().email.lower() &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          (isSuperAdmin() && incoming().assignedBy == request.auth.uid) ||
+          (
+            isSuperAdmin() &&
+            incoming().assignedBy == request.auth.uid &&
+            (incoming().email != 'ahmadwibowo62@guru.sma.belajar.id' || isPrimaryAdmin())
+          ) ||
           (
             isVerifiedUser() &&
             request.auth.uid == adminUid &&
             incoming().email == request.auth.token.email.lower() &&
             incoming().isActive == true &&
             exists(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())) &&
+            !existsAfter(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())) &&
             incoming().role == get(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())).data.role &&
             incoming().assignedBy == get(/databases/$(database)/documents/role_invites/$(request.auth.token.email.lower())).data.createdBy
           )
@@ -346,28 +363,34 @@ service cloud.firestore {
         incoming().email == existing().email &&
         incoming().updatedAt == request.time &&
         !(existing().email == 'ahmadwibowo62@guru.sma.belajar.id' && (incoming().role != 'admin' || incoming().isActive != true)) &&
+        (isPrimaryAdmin() || existing().role != 'admin' || (incoming().role == 'admin' && incoming().isActive == true)) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'isActive', 'assignedBy', 'updatedAt']);
       allow delete: if isSuperAdmin() &&
         isValidId(adminUid) &&
         adminUid != request.auth.uid &&
-        existing().email != 'ahmadwibowo62@guru.sma.belajar.id';
+        existing().email != 'ahmadwibowo62@guru.sma.belajar.id' &&
+        (isPrimaryAdmin() || existing().role != 'admin');
     }
 
-    // 5b. Admin-Only Credential Reference (Strictly Admin Sekolah)
+    // 5b. Admin-Only Credential Reference (Strictly Verified Admin Sekolah, Atomically Linked to /admins/{credUid})
     match /admin_credentials/{credUid} {
       allow get: if isSuperAdmin() && isValidId(credUid);
       allow list: if isSuperAdmin();
       allow create: if isSuperAdmin() &&
         isValidId(credUid) &&
         isValidAdminCredential(incoming()) &&
+        incoming().email == incoming().email.lower() &&
         incoming().updatedBy == request.auth.uid &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/admins/$(credUid)) &&
+        getAfter(/databases/$(database)/documents/admins/$(credUid)).data.email == incoming().email;
       allow update: if isSuperAdmin() &&
         isValidId(credUid) &&
         isValidAdminCredential(incoming()) &&
         incoming().email == existing().email &&
         incoming().updatedBy == request.auth.uid &&
         incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/admins/$(credUid)) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['initialPassword', 'updatedBy', 'updatedAt']);
       allow delete: if isSuperAdmin() && isValidId(credUid);
     }
@@ -381,6 +404,8 @@ service cloud.firestore {
       allow list: if isSuperAdmin();
       allow create: if isSuperAdmin() &&
         isValidEmailDocId(inviteEmail) &&
+        inviteEmail == inviteEmail.lower() &&
+        inviteEmail != 'ahmadwibowo62@guru.sma.belajar.id' &&
         isValidRoleInvite(incoming()) &&
         incoming().email == inviteEmail &&
         incoming().createdBy == request.auth.uid &&
